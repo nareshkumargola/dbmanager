@@ -89,6 +89,38 @@ const formatAddedOn = (value) => {
   return date.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 };
 
+const formatDatabaseSize = (stats) => {
+  if (stats?.sizeMB !== undefined && stats.sizeMB !== null) {
+    const sizeMB = Number(stats.sizeMB);
+    if (!Number.isFinite(sizeMB)) return '—';
+    return sizeMB >= 1024 ? `${(sizeMB / 1024).toFixed(2)} GB` : `${sizeMB.toFixed(2)} MB`;
+  }
+  return stats?.size || '—';
+};
+
+const databaseSizeInMB = (stats) => {
+  if (stats?.sizeMB !== undefined && stats.sizeMB !== null) {
+    const sizeMB = Number(stats.sizeMB);
+    return Number.isFinite(sizeMB) ? sizeMB : null;
+  }
+
+  const match = /^([\d.]+)\s*(bytes?|kb|mb|gb|tb)$/i.exec(stats?.size || '');
+  if (!match) return null;
+  const size = Number(match[1]);
+  if (!Number.isFinite(size)) return null;
+
+  const unit = match[2].toLowerCase();
+  const multiplier = {
+    byte: 1 / (1024 * 1024),
+    bytes: 1 / (1024 * 1024),
+    kb: 1 / 1024,
+    mb: 1,
+    gb: 1024,
+    tb: 1024 * 1024,
+  }[unit];
+  return size * multiplier;
+};
+
 // The choice is only a display preference, so a blocked or corrupt store falls back to the default
 const readLayout = () => {
   try {
@@ -607,7 +639,50 @@ export default function Connections() {
   const pageCount = Math.max(1, Math.ceil(visibleConnections.length / pageSize));
   const listPage = listPageState.key === listKey ? Math.min(listPageState.page, pageCount) : 1;
   const firstListIndex = (listPage - 1) * pageSize;
-  const pageConnections = visibleConnections.slice(firstListIndex, firstListIndex + pageSize);
+  const pageConnections = useMemo(
+    () => visibleConnections.slice(firstListIndex, firstListIndex + pageSize),
+    [visibleConnections, firstListIndex, pageSize],
+  );
+  const [connectionDatabaseDetails, setConnectionDatabaseDetails] = useState({});
+
+  useEffect(() => {
+    if (layout.view !== 'rows') return undefined;
+    let active = true;
+    const loadConnectionDatabaseDetails = async () => {
+      const results = await Promise.all(pageConnections.map(async (conn) => {
+        try {
+          const databaseResponse = await API.get(`/connections/${conn._id}/databases`);
+          const databases = databaseResponse.data.databases || [];
+          if (databases.length === 0) {
+            return [conn._id, { size: '—' }];
+          }
+
+          const databaseSizes = await Promise.all(databases.map(async (database) => {
+            const response = await API.get(
+              `/connections/${conn._id}/stats?database=${encodeURIComponent(database)}`
+            );
+            const sizeMB = databaseSizeInMB(response.data.stats);
+            if (sizeMB === null) throw new Error(`Could not read size for database ${database}`);
+            return sizeMB;
+          }));
+          const totalSizeMB = databaseSizes.reduce((total, sizeMB) => total + sizeMB, 0);
+          return [conn._id, {
+            size: formatDatabaseSize({ sizeMB: totalSizeMB }),
+          }];
+        } catch (err) {
+          console.error(`Failed to load total database size for connection ${conn._id}:`, err);
+          return [conn._id, { size: 'Unavailable' }];
+        }
+      }));
+
+      if (active) {
+        setConnectionDatabaseDetails((current) => ({ ...current, ...Object.fromEntries(results) }));
+      }
+    };
+
+    loadConnectionDatabaseDetails();
+    return () => { active = false; };
+  }, [pageConnections, layout.view]);
 
   // A new page starts at the top of the list, below the sticky navbar
   const listTopRef = useRef(null);
@@ -1451,6 +1526,7 @@ export default function Connections() {
                 const { hostPort, isShared, cloudText, tools } = connectionDetails(conn);
                 const isInactive = conn.isActive === false;
                 const menuOpen = openRowMenu === conn._id;
+                const databaseDetails = connectionDatabaseDetails[conn._id];
                 return (
                   <div key={conn._id} className={`cx-row ${menuOpen ? 'is-menu-open' : ''}`} style={accentStyle(conn)} onClick={() => navigate(`/connections/${conn._id}`)}>
                     <span className="cx-row-logo">
@@ -1482,6 +1558,10 @@ export default function Connections() {
                       <div>
                         <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2" /><rect x="3" y="13" width="18" height="7" rx="2" /><path d="M7 7.5h.01M7 16.5h.01" /></svg>Host</dt>
                         <dd title={hostPort}>{hostPort}</dd>
+                      </div>
+                      <div>
+                        <dt><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" /></svg>Total Connection Size</dt>
+                        <dd title={databaseDetails?.size || 'Loading…'}>{databaseDetails?.size || 'Loading…'}</dd>
                       </div>
                     </dl>
 

@@ -426,6 +426,7 @@
 .cx-row-facts > div { width: 128px; padding: 2px 14px; border-left: 1px solid #dde3f3; }
 .cx-row-facts > div:nth-child(2) { width: 170px; }
 .cx-row-facts > div:nth-child(3) { width: 252px; }
+.cx-row-facts > div:nth-child(4) { width: 150px; }
 .cx-row-facts dt { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #52607a; white-space: nowrap; }
 .cx-row-facts dt svg {
   width: 16px;
