@@ -1,4 +1,5 @@
 const SlowQuery = require('../models/slowQueryModel');
+const Alert = require('../models/alertModel');
 const { sendSlackNotification, sendEmailNotification, sendDiscordNotification } = require('../services/notificationService');
 
 // Slow query threshold — 100ms se zyada = slow
@@ -27,7 +28,7 @@ const generateSuggestion = (query, executionTime) => {
 };
 
 // Slow query save karo — dbController se call hoga
-exports.saveSlowQuery = async (connectionId, userId, query, executionTime, rowsExamined) => {
+exports.saveSlowQuery = async (connectionId, userId, query, executionTime, rowsExamined, io) => {
   try {
     if (!connectionId) return;
     const Connection = require('../models/connectionModel');
@@ -62,10 +63,19 @@ exports.saveSlowQuery = async (connectionId, userId, query, executionTime, rowsE
 
       // Send Alert notification if alerts are enabled
       if (connection && connection.alertsEnabled) {
+        const message = `A query took ${executionTime}ms, exceeding the configured threshold of ${threshold}ms. Review Slow Queries for details.`;
+        const alert = await Alert.create({
+          connection: connectionId,
+          type: 'slow_queries',
+          message,
+          severity: 'warning',
+        });
+        io?.emit('new-alert', { ...alert.toJSON(), connectionName: connection.name });
+
         const alertPayload = {
           connectionName: connection.name,
           type: 'slow_query',
-          message: `Query execution took ${executionTime}ms (threshold: ${threshold}ms).\nQuery: \`${query.substring(0, 150)}\`...\nSuggestion: ${suggestion}`,
+          message,
           severity: 'warning',
           resolved: false
         };

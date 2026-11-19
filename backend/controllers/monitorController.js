@@ -61,7 +61,7 @@ exports.getDashboardPerformanceOverview = async (req, res) => {
           ],
         };
     const connections = await Connection.find(connectionQuery)
-      .select('_id name type')
+      .select('_id name type cloudProvider')
       .lean();
 
     if (connections.length === 0) {
@@ -104,6 +104,7 @@ exports.getDashboardPerformanceOverview = async (req, res) => {
         id: connection._id,
         name: connection.name,
         type: connection.type,
+        source: connection.cloudProvider ? 'cloud' : 'database',
         activeConnections: snapshot?.activeConnections ?? null,
         maxConnections: snapshot?.maxConnections ?? null,
         queriesPerSecond: snapshot?.queriesPerSecond ?? null,
@@ -126,6 +127,13 @@ exports.getDashboardPerformanceOverview = async (req, res) => {
             (total, snapshot) => total + (snapshot.activeConnections || 0),
             0
           ),
+          connections: Object.fromEntries([...connectionSnapshots.entries()].map(([connectionId, snapshot]) => [
+            connectionId,
+            {
+              queriesPerSecond: snapshot.queriesPerSecond || 0,
+              activeConnections: snapshot.activeConnections || 0,
+            },
+          ])),
         };
       });
 
@@ -255,21 +263,23 @@ exports.getMonitoringData = async (req, res) => {
       `);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
 
-      let uptimeSeconds = 86400;
+      // Unknown values stay null (shown as "Not reported") rather than a made-up number
+      let uptimeSeconds = null;
       try {
         const uptimeRes = await conn.query("SELECT floor(extract(epoch from (now() - pg_postmaster_start_time()))) as uptime");
-        uptimeSeconds = parseInt(uptimeRes.rows[0]?.uptime || 86400);
+        const value = parseInt(uptimeRes.rows[0]?.uptime, 10);
+        uptimeSeconds = Number.isFinite(value) ? value : null;
       } catch (e) {}
 
       const commits = parseInt(stats.rows[0]?.xact_commit || 0);
       const rollbacks = parseInt(stats.rows[0]?.xact_rollback || 0);
       const totalTx = commits + rollbacks;
-      const qps = parseFloat((totalTx / Math.max(uptimeSeconds, 1)).toFixed(2));
+      const qps = uptimeSeconds ? parseFloat((totalTx / Math.max(uptimeSeconds, 1)).toFixed(2)) : null;
 
       const blocksHit = parseInt(stats.rows[0]?.blks_hit || 0);
       const blocksRead = parseInt(stats.rows[0]?.blks_read || 0);
       const totalBlocks = blocksHit + blocksRead;
-      const cacheHitRate = totalBlocks > 0 ? parseFloat(((blocksHit / totalBlocks) * 100).toFixed(2)) : 99.5;
+      const cacheHitRate = totalBlocks > 0 ? parseFloat(((blocksHit / totalBlocks) * 100).toFixed(2)) : null;
       
       const sizeBytes = parseInt(dbSize.rows[0]?.size_bytes || 0);
       const sizeMB = parseFloat((sizeBytes / 1024 / 1024).toFixed(2));
@@ -290,8 +300,9 @@ exports.getMonitoringData = async (req, res) => {
         queriesPerSecond: qps,
         slowQueries,
         uptime: uptimeSeconds,
-        bytesSent: Math.round(blocksRead * 8192),
-        bytesReceived: Math.round(blocksHit * 8192),
+        // PostgreSQL does not report network bytes (block counters are disk reads, kept below)
+        bytesSent: null,
+        bytesReceived: null,
         cacheHitRate,
         commits,
         rollbacks,
@@ -306,21 +317,24 @@ exports.getMonitoringData = async (req, res) => {
       const serverStatus = await db.command({ serverStatus: 1 });
       const dbStats = await db.stats();
 
-      const uptimeSeconds = serverStatus.uptime || 3600;
+      // Unknown values stay null (shown as "Not reported") rather than a made-up number
+      const uptimeSeconds = Number.isFinite(serverStatus.uptime) ? serverStatus.uptime : null;
       const ops = serverStatus.opcounters || {};
       const totalOps = (ops.insert || 0) + (ops.query || 0) + (ops.update || 0) + (ops.delete || 0);
-      const qps = parseFloat((totalOps / Math.max(uptimeSeconds, 1)).toFixed(2));
+      const qps = uptimeSeconds ? parseFloat((totalOps / Math.max(uptimeSeconds, 1)).toFixed(2)) : null;
 
       const sizeMB = parseFloat(((dbStats.dataSize || 0) / 1024 / 1024).toFixed(2));
-      const bytesSent = serverStatus.network?.bytesOut || Math.round(sizeMB * 1024 * 1024 * 0.4);
-      const bytesReceived = serverStatus.network?.bytesIn || Math.round(sizeMB * 1024 * 1024 * 0.2);
+      const toNumberOrNull = (value) => (value === undefined || value === null ? null : Number(value));
+      const bytesSent = toNumberOrNull(serverStatus.network?.bytesOut);
+      const bytesReceived = toNumberOrNull(serverStatus.network?.bytesIn);
 
-      let cacheHitRate = 98.5;
-      if (serverStatus.wiredTiger?.cache) {
-        const wtHits = serverStatus.wiredTiger.cache['pages read into cache'] || 0;
-        const wtRequested = serverStatus.wiredTiger.cache['pages requested from the cache'] || 1;
-        cacheHitRate = parseFloat((((wtRequested - wtHits) / Math.max(wtRequested, 1)) * 100).toFixed(2));
-        if (isNaN(cacheHitRate) || cacheHitRate < 0) cacheHitRate = 99.2;
+      let cacheHitRate = null;
+      const wtCache = serverStatus.wiredTiger?.cache;
+      const wtRequested = wtCache?.['pages requested from the cache'];
+      if (wtRequested > 0) {
+        const wtMisses = wtCache['pages read into cache'] || 0;
+        const rate = parseFloat((((wtRequested - wtMisses) / wtRequested) * 100).toFixed(2));
+        cacheHitRate = Number.isFinite(rate) && rate >= 0 ? rate : null;
       }
 
       data = {
@@ -332,7 +346,8 @@ exports.getMonitoringData = async (req, res) => {
         totalDocuments: dbStats.objects || 0,
         sizeMB,
         queriesPerSecond: qps,
-        slowQueries: 0,
+        // Not measured for MongoDB here (needs the profiler); null instead of a reassuring 0
+        slowQueries: null,
         uptime: uptimeSeconds,
         bytesSent,
         bytesReceived,
@@ -572,21 +587,23 @@ exports.getMonitoringHistory = async (req, res) => {
       const tables = await conn.query(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')`);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
 
-      let uptimeSeconds = 86400;
+      // Unknown values stay null (shown as "Not reported") rather than a made-up number
+      let uptimeSeconds = null;
       try {
         const uptimeRes = await conn.query("SELECT floor(extract(epoch from (now() - pg_postmaster_start_time()))) as uptime");
-        uptimeSeconds = parseInt(uptimeRes.rows[0]?.uptime || 86400);
+        const value = parseInt(uptimeRes.rows[0]?.uptime, 10);
+        uptimeSeconds = Number.isFinite(value) ? value : null;
       } catch (e) {}
 
       const commits = parseInt(stats.rows[0]?.xact_commit || 0);
       const rollbacks = parseInt(stats.rows[0]?.xact_rollback || 0);
       const totalTx = commits + rollbacks;
-      const qps = parseFloat((totalTx / Math.max(uptimeSeconds, 1)).toFixed(2));
+      const qps = uptimeSeconds ? parseFloat((totalTx / Math.max(uptimeSeconds, 1)).toFixed(2)) : null;
 
       const blocksHit = parseInt(stats.rows[0]?.blks_hit || 0);
       const blocksRead = parseInt(stats.rows[0]?.blks_read || 0);
       const totalBlocks = blocksHit + blocksRead;
-      const cacheHitRate = totalBlocks > 0 ? parseFloat(((blocksHit / totalBlocks) * 100).toFixed(2)) : 99.5;
+      const cacheHitRate = totalBlocks > 0 ? parseFloat(((blocksHit / totalBlocks) * 100).toFixed(2)) : null;
       
       const sizeBytes = parseInt(dbSize.rows[0]?.size_bytes || 0);
       const sizeMB = parseFloat((sizeBytes / 1024 / 1024).toFixed(2));
@@ -607,8 +624,9 @@ exports.getMonitoringHistory = async (req, res) => {
         queriesPerSecond: qps,
         slowQueries,
         uptime: uptimeSeconds,
-        bytesSent: Math.round(blocksRead * 8192),
-        bytesReceived: Math.round(blocksHit * 8192),
+        // PostgreSQL does not report network bytes (block counters are disk reads, kept below)
+        bytesSent: null,
+        bytesReceived: null,
         cacheHitRate,
         commits,
         rollbacks,
@@ -622,21 +640,24 @@ exports.getMonitoringHistory = async (req, res) => {
       const dbStats = await db.stats();
       const collections = await db.listCollections().toArray();
 
-      const uptimeSeconds = serverStatus.uptime || 3600;
+      // Unknown values stay null (shown as "Not reported") rather than a made-up number
+      const uptimeSeconds = Number.isFinite(serverStatus.uptime) ? serverStatus.uptime : null;
       const ops = serverStatus.opcounters || {};
       const totalOps = (ops.insert || 0) + (ops.query || 0) + (ops.update || 0) + (ops.delete || 0);
-      const qps = parseFloat((totalOps / Math.max(uptimeSeconds, 1)).toFixed(2));
+      const qps = uptimeSeconds ? parseFloat((totalOps / Math.max(uptimeSeconds, 1)).toFixed(2)) : null;
 
       const sizeMB = parseFloat(((dbStats.dataSize || 0) / 1024 / 1024).toFixed(2));
-      const bytesSent = serverStatus.network?.bytesOut || Math.round(sizeMB * 1024 * 1024 * 0.4);
-      const bytesReceived = serverStatus.network?.bytesIn || Math.round(sizeMB * 1024 * 1024 * 0.2);
+      const toNumberOrNull = (value) => (value === undefined || value === null ? null : Number(value));
+      const bytesSent = toNumberOrNull(serverStatus.network?.bytesOut);
+      const bytesReceived = toNumberOrNull(serverStatus.network?.bytesIn);
 
-      let cacheHitRate = 98.5;
-      if (serverStatus.wiredTiger?.cache) {
-        const wtHits = serverStatus.wiredTiger.cache['pages read into cache'] || 0;
-        const wtRequested = serverStatus.wiredTiger.cache['pages requested from the cache'] || 1;
-        cacheHitRate = parseFloat((((wtRequested - wtHits) / Math.max(wtRequested, 1)) * 100).toFixed(2));
-        if (isNaN(cacheHitRate) || cacheHitRate < 0) cacheHitRate = 99.2;
+      let cacheHitRate = null;
+      const wtCache = serverStatus.wiredTiger?.cache;
+      const wtRequested = wtCache?.['pages requested from the cache'];
+      if (wtRequested > 0) {
+        const wtMisses = wtCache['pages read into cache'] || 0;
+        const rate = parseFloat((((wtRequested - wtMisses) / wtRequested) * 100).toFixed(2));
+        cacheHitRate = Number.isFinite(rate) && rate >= 0 ? rate : null;
       }
 
       currentData = {
@@ -648,7 +669,8 @@ exports.getMonitoringHistory = async (req, res) => {
         totalDocuments: dbStats.objects || 0,
         sizeMB,
         queriesPerSecond: qps,
-        slowQueries: 0,
+        // Not measured for MongoDB here (needs the profiler); null instead of a reassuring 0
+        slowQueries: null,
         uptime: uptimeSeconds,
         bytesSent,
         bytesReceived,
@@ -664,13 +686,17 @@ exports.getMonitoringHistory = async (req, res) => {
       currentData = await getOracleMonitoringMetrics(conn);
     }
 
-    // Save current snapshot
+    // Save current snapshot, but not more often than the background monitor (about once a
+    // minute): a page on a 5-second auto-refresh would otherwise flood the history.
     try {
-      await MonitoringSnapshot.create({
-        connection: connection._id,
-        database,
-        ...currentData,
-      });
+      const latest = await MonitoringSnapshot.findOne({ connection: connection._id }).sort({ createdAt: -1 }).select('createdAt').lean();
+      if (!latest || Date.now() - new Date(latest.createdAt).getTime() > 50 * 1000) {
+        await MonitoringSnapshot.create({
+          connection: connection._id,
+          database,
+          ...currentData,
+        });
+      }
     } catch (e) {
       console.warn('Snapshot save failed:', e.message);
     }
@@ -763,7 +789,8 @@ exports.getConnectionAlerts = async (req, res) => {
 // ─── MANUALLY RESOLVE AN ALERT ───────────────────────
 exports.resolveAlert = async (req, res) => {
   try {
-    const alert = await Alert.findById(req.params.alertId);
+    // Only an alert of this connection (access to it is checked by the route)
+    const alert = await Alert.findOne({ _id: req.params.alertId, connection: req.params.id });
     if (!alert) {
       return res.status(404).json({ message: 'Alert not found!' });
     }

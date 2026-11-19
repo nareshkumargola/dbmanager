@@ -86,3 +86,60 @@ test('saving font size leaves the other settings alone', async () => {
   assert.equal(data.user.preferences.reduceMotion, true);
   assert.equal(data.user.preferences.defaultLanding, '/connections');
 });
+
+test('notification preferences default on and can be changed independently', async () => {
+  const initial = await call('GET', '/api/auth/profile');
+  assert.deepEqual(initial.data.user.preferences.notifications, {
+    enabled: true,
+    connectionDown: true,
+    highResource: true,
+    slowQueries: true,
+  });
+
+  const saved = await call('PUT', '/api/auth/preferences', {
+    notifications: { enabled: false, slowQueries: false },
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.user.preferences.notifications, {
+    enabled: false,
+    connectionDown: true,
+    highResource: true,
+    slowQueries: false,
+  });
+});
+
+test('unknown or non-boolean notification preferences are rejected', async () => {
+  for (const notifications of [
+    { unknown: true },
+    { enabled: 'false' },
+    null,
+  ]) {
+    const res = await call('PUT', '/api/auth/preferences', { notifications });
+    assert.equal(res.status, 400);
+    assert.equal(res.data.message, 'Invalid notification settings.');
+  }
+});
+
+test('priority marks are saved on the signed-in user and returned in the profile', async () => {
+  const prioritizedConnections = [new mongoose.Types.ObjectId().toString(), new mongoose.Types.ObjectId().toString()];
+  const saved = await call('PUT', '/api/auth/preferences', { prioritizedConnections });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.user.preferences.prioritizedConnections, prioritizedConnections);
+
+  const profile = await call('GET', '/api/auth/profile');
+  assert.deepEqual(profile.data.user.preferences.prioritizedConnections, prioritizedConnections);
+});
+
+test('invalid priority marks are rejected without changing saved marks', async () => {
+  const validId = new mongoose.Types.ObjectId().toString();
+  await call('PUT', '/api/auth/preferences', { prioritizedConnections: [validId] });
+
+  for (const prioritizedConnections of ['not-an-array', [validId, { $ne: null }], ['not-an-id']]) {
+    const res = await call('PUT', '/api/auth/preferences', { prioritizedConnections });
+    assert.equal(res.status, 400);
+    assert.equal(res.data.message, 'Invalid priority marks.');
+  }
+
+  const profile = await call('GET', '/api/auth/profile');
+  assert.deepEqual(profile.data.user.preferences.prioritizedConnections, [validId]);
+});

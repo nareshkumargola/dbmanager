@@ -84,7 +84,7 @@ const getGreeting = () => {
 };
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -99,6 +99,32 @@ export default function Dashboard() {
     return { message: `Welcome, ${name}!`, type: 'success' };
   });
   const showToast = (message, type = 'success') => setToast({ message, type });
+  const [prioritySaving, setPrioritySaving] = useState(false);
+  const prioritizedConnectionIds = useMemo(
+    () => new Set((user?.preferences?.prioritizedConnections || []).map((id) => String(id))),
+    [user?.preferences?.prioritizedConnections],
+  );
+  const toggleConnectionPriority = async (connectionId) => {
+    const nextPriorities = new Set(prioritizedConnectionIds);
+    const id = String(connectionId);
+    const wasPrioritized = nextPriorities.has(id);
+    if (wasPrioritized) nextPriorities.delete(id);
+    else nextPriorities.add(id);
+
+    setPrioritySaving(true);
+    try {
+      const res = await API.put('/auth/preferences', {
+        prioritizedConnections: Array.from(nextPriorities),
+      });
+      updateUser({ preferences: res.data.user.preferences });
+      setConnPageState((current) => ({ ...current, page: 1 }));
+      showToast(wasPrioritized ? 'Priority mark removed.' : 'Connection marked as priority.');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Could not update the priority mark.', 'error');
+    } finally {
+      setPrioritySaving(false);
+    }
+  };
 
   useEffect(() => {
     sessionStorage.removeItem('welcomeUserName');
@@ -113,6 +139,8 @@ export default function Dashboard() {
   });
   const [performanceLoading, setPerformanceLoading] = useState(true);
   const [performanceError, setPerformanceError] = useState('');
+  const [performanceSource, setPerformanceSource] = useState('all');
+  const [performanceConnectionId, setPerformanceConnectionId] = useState('all');
 
   // Filter States
   const [filterType, setFilterType] = useState('all');
@@ -451,8 +479,11 @@ export default function Dashboard() {
       }
 
       return true;
-    });
-  }, [activeConnectionsList, filterType, filterRole, filterUser, filterStatus, searchConnText]);
+    }).sort((first, second) => (
+      Number(prioritizedConnectionIds.has(String(second._id)))
+      - Number(prioritizedConnectionIds.has(String(first._id)))
+    ));
+  }, [activeConnectionsList, filterType, filterRole, filterUser, filterStatus, searchConnText, prioritizedConnectionIds]);
 
   // Connection table pages. Changing a filter goes back to page 1.
   const connListKey = [filterType, filterRole, filterUser, filterStatus, searchConnText].join('|');
@@ -468,7 +499,16 @@ export default function Dashboard() {
   const currentPerformanceConnections = performanceOverview.connections.filter(
     (connection) => connection.createdAt !== null
   );
-  const performanceTotals = currentPerformanceConnections.reduce(
+  const availablePerformanceConnections = performanceOverview.connections.filter(
+    (connection) => performanceSource === 'all' || connection.source === performanceSource
+  );
+  const performanceConnectionIds = performanceConnectionId === 'all'
+    ? availablePerformanceConnections.map((connection) => String(connection.id))
+    : [performanceConnectionId];
+  const filteredPerformanceConnections = currentPerformanceConnections.filter(
+    (connection) => performanceConnectionIds.includes(String(connection.id))
+  );
+  const performanceTotals = filteredPerformanceConnections.reduce(
     (totals, connection) => ({
       queriesPerSecond: totals.queriesPerSecond + (Number(connection.queriesPerSecond) || 0),
       activeConnections: totals.activeConnections + (Number(connection.activeConnections) || 0),
@@ -493,11 +533,20 @@ export default function Dashboard() {
     const active = measured.reduce((total, connection) => total + Number(connection.activeConnections), 0);
     return Math.round((active / capacity) * 100);
   };
-  const performanceChartData = performanceOverview.history.slice(-12).map((point) => ({
-    time: new Date(point.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    qps: point.queriesPerSecond || 0,
-    active: point.activeConnections || 0,
-  }));
+  const performanceChartData = performanceOverview.history.slice(-12).map((point) => {
+    const connectionMetrics = performanceConnectionIds
+      .map((connectionId) => point.connections?.[connectionId])
+      .filter(Boolean);
+    return {
+      time: new Date(point.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      qps: connectionMetrics.length > 0
+        ? connectionMetrics.reduce((total, metrics) => total + (metrics.queriesPerSecond || 0), 0)
+        : performanceSource === 'all' && performanceConnectionId === 'all'
+          ? point.queriesPerSecond || 0
+          : 0,
+      active: connectionMetrics.reduce((total, metrics) => total + (metrics.activeConnections || 0), 0),
+    };
+  });
   // Database Usage: the latest size of each measured connection, and where it runs
   const cloudProviderById = new Map(connections.map((conn) => [String(conn._id), conn.cloudProvider || '']));
   const measuredSizes = currentPerformanceConnections
@@ -928,10 +977,23 @@ export default function Dashboard() {
       {/* A click anywhere in the sidebar hides it. A menu item does its job first. */}
       <aside
         onClick={() => setSidebarOpen(false)}
-        className={`${sidebarOpen ? 'flex' : 'hidden'} dash-sidebar w-60 shrink-0 flex-col justify-between fixed md:sticky top-0 left-0 h-screen z-30 overflow-y-auto transition-colors duration-300`}
+        aria-hidden={!sidebarOpen}
+        inert={!sidebarOpen}
+        className={`dash-sidebar ${sidebarOpen ? 'is-open' : 'is-closed'} w-60 shrink-0 flex-col justify-between fixed md:sticky top-0 left-0 h-screen z-30 overflow-y-auto transition-colors duration-300`}
       >
         <div>
-          <nav className="p-3 pt-4">
+          {/* Who is signed in */}
+          <div className="dash-side-user">
+            <span className="dash-side-avatar" aria-hidden="true">
+              {(user?.name || '?').split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase()}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="dash-side-user-name">{user?.name || 'Signed in'}</span>
+              <span className="dash-side-user-role">{user?.role === 'admin' ? 'Administrator' : 'Developer'}</span>
+            </span>
+          </div>
+
+          <nav className="dash-side-nav" aria-label="Main menu">
             {[
               {
                 section: 'Main Menu',
@@ -939,13 +1001,15 @@ export default function Dashboard() {
                   {
                     key: 'dashboard',
                     label: 'Dashboard',
+                    tone: '#2563eb',
                     active: activeTab === 'connections',
                     onClick: () => setActiveTab('connections'),
                     icon: <path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4v4h6V4zM4 20h6v-3H4z" />,
                   },
                   {
                     key: 'connections',
-                    label: 'Manage Connections',
+                    label: 'Connections',
+                    tone: '#0d9488',
                     count: activeConnectionsList.length,
                     onClick: () => navigate('/connections'),
                     icon: <><ellipse cx="12" cy="6" rx="7" ry="3" /><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" /></>,
@@ -953,6 +1017,7 @@ export default function Dashboard() {
                   {
                     key: 'audit-logs',
                     label: 'Audit Logs',
+                    tone: '#7c3aed',
                     active: activeTab === 'audit-logs',
                     onClick: () => setActiveTab('audit-logs'),
                     icon: <><rect x="5" y="3" width="14" height="18" rx="2.5" /><path d="M9 8h6M9 12h6M9 16h4" /></>,
@@ -965,6 +1030,7 @@ export default function Dashboard() {
                   {
                     key: 'users',
                     label: 'System Users & Roles',
+                    tone: '#059669',
                     active: activeTab === 'users',
                     onClick: () => setActiveTab('users'),
                     icon: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 7M18 14.5a5.5 5.5 0 013.5 5.5" /></>,
@@ -972,28 +1038,50 @@ export default function Dashboard() {
                   {
                     key: 'permissions',
                     label: 'Permissions',
+                    tone: '#d97706',
                     onClick: () => navigate('/permissions'),
                     icon: <><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6L12 3z" /><path d="M8.8 12.2l2.2 2.2 4.3-4.6" /></>,
                   },
+                ],
+              },
+              {
+                section: 'Help & Account',
+                items: [
                   {
                     key: 'settings',
                     label: 'Settings',
+                    tone: '#475569',
                     onClick: () => navigate('/profile?tab=settings'),
                     icon: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></>,
+                  },
+                  {
+                    key: 'status',
+                    label: 'System Status',
+                    tone: '#0891b2',
+                    onClick: () => navigate('/status'),
+                    icon: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+                  },
+                  {
+                    key: 'help',
+                    label: 'Help & Docs',
+                    tone: '#db2777',
+                    onClick: () => navigate('/help-docs'),
+                    icon: <><circle cx="12" cy="12" r="9" /><path d="M9.5 9a2.5 2.5 0 015 .5c0 1.7-2.5 2-2.5 3.5M12 17h.01" /></>,
                   },
                 ],
               },
             ].map((group, groupIndex) => (
-              <div key={group.section} className={groupIndex > 0 ? 'mt-5' : ''}>
-                <p className="dash-nav-label mb-2">{group.section}</p>
-                <div className="space-y-1">
+              <div key={group.section} className={groupIndex > 0 ? 'mt-4' : ''}>
+                <p className="dash-nav-label mb-1.5">{group.section}</p>
+                <div className="space-y-0.5">
                   {group.items.map((item) => (
                     <button
                       key={item.key}
                       type="button"
                       onClick={item.onClick}
                       aria-current={item.active ? 'page' : undefined}
-                      className={`dash-nav-item w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-600 cursor-pointer ${item.active ? 'is-active' : 'hover:text-slate-900 hover:bg-slate-50'}`}
+                      style={{ '--c': item.tone }}
+                      className={`dash-nav-item w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-600 cursor-pointer ${item.active ? 'is-active' : ''}`}
                     >
                       <span className="dash-nav-icon">
                         <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1010,32 +1098,38 @@ export default function Dashboard() {
           </nav>
         </div>
 
-        {/* Sidebar bottom: live connection health + brand card */}
+        {/* Sidebar bottom: how many connections are online, with a way to the status page */}
         <div className="p-3">
-          <div className="dash-side-card">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-600">Connections online</span>
-              <span className="text-[11px] font-bold text-slate-900">
-                {connectedCount}/{activeConnectionsList.length}
-              </span>
+          <div className={`dash-side-card ${connectedCount < activeConnectionsList.length ? 'is-warn' : ''}`}>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="dash-side-card-label">Connections online</span>
+                <span className="dash-side-card-value">
+                  {connectedCount}
+                  <small> / {activeConnectionsList.length}</small>
+                </span>
+              </div>
+              <img
+                src="/assets/sidebar_graphic.png"
+                alt=""
+                aria-hidden="true"
+                className="dash-side-card-art"
+              />
             </div>
             <div className="dash-health-bar mt-2">
               <span style={{ width: `${activeConnectionsList.length ? (connectedCount / activeConnectionsList.length) * 100 : 0}%` }} />
             </div>
-
-            <div className="mt-3 flex items-center justify-center">
-              <img
-                src="/assets/sidebar_graphic.png"
-                alt="3D Server Database"
-                className="w-28 h-[72px] object-contain"
-              />
-            </div>
-            <h4 className="mt-1 text-center text-[12px] font-bold text-slate-800 tracking-tight">
-              Secure · Manage · Monitor
-            </h4>
-            <p className="text-center text-[10.5px] text-slate-500 mt-0.5 font-medium">
-              Your Database, Our Priority
+            <p className="dash-side-card-note">
+              {activeConnectionsList.length === 0
+                ? 'No connections yet'
+                : connectedCount === activeConnectionsList.length
+                  ? 'All connections are reachable'
+                  : `${activeConnectionsList.length - connectedCount} not reachable`}
             </p>
+            <button type="button" className="dash-side-card-btn" onClick={() => navigate('/status')}>
+              System Status
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+            </button>
           </div>
         </div>
       </aside>
@@ -1049,6 +1143,9 @@ export default function Dashboard() {
           sidebarOpen={sidebarOpen}
           connections={connections}
           alerts={dashboardAlerts}
+          // Audit Logs and System Users are views of this page; their back button returns to the dashboard
+          backTo={activeTab === 'connections' ? undefined : '/dashboard'}
+          backText={activeTab === 'connections' ? undefined : 'Dashboard'}
         />
 
         {/* DASHBOARD BODY CONTAINER */}
@@ -1163,8 +1260,7 @@ export default function Dashboard() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {/* Card 1: MySQL (Exact #F3F8FE) */}
               <div
-                style={{ backgroundColor: '#F3F8FE' }}
-                className="border border-[#bfdbfe]/80 rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
+                className="dash-engine-card dash-engine-mysql rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
               >
                 <div className="flex items-center gap-3">
                   {renderEngineIcon('mysql', 'lg')}
@@ -1206,8 +1302,7 @@ export default function Dashboard() {
 
               {/* Card 2: PostgreSQL (Exact #F5F3FF) */}
               <div
-                style={{ backgroundColor: '#F5F3FF' }}
-                className="border border-[#e9d5ff]/80 rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
+                className="dash-engine-card dash-engine-postgresql rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
               >
                 <div className="flex items-center gap-3">
                   {renderEngineIcon('postgresql', 'lg')}
@@ -1249,8 +1344,7 @@ export default function Dashboard() {
 
               {/* Card 3: MongoDB (Exact #E8FEF1) */}
               <div
-                style={{ backgroundColor: '#E8FEF1' }}
-                className="border border-[#bbf7d0]/80 rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
+                className="dash-engine-card dash-engine-mongodb rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
               >
                 <div className="flex items-center gap-3">
                   {renderEngineIcon('mongodb', 'lg')}
@@ -1292,8 +1386,7 @@ export default function Dashboard() {
 
               {/* Card 4: Oracle (Exact #FFE9E8) */}
               <div
-                style={{ backgroundColor: '#FFE9E8' }}
-                className="border border-[#fecdd3]/80 rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
+                className="dash-engine-card dash-engine-oracle rounded-2xl p-4 shadow-2xs hover:shadow-md transition flex flex-col justify-between"
               >
                 <div className="flex items-center gap-3">
                   {renderEngineIcon('oracle', 'lg')}
@@ -1553,14 +1646,44 @@ export default function Dashboard() {
                       : 'Live monitoring'}
                   </span>
                 </div>
+                <div className="mb-2 flex gap-1.5">
+                  <select
+                      className="dash-usage-select min-w-0 flex-1"
+                      value={performanceSource}
+                      onChange={(event) => {
+                        setPerformanceSource(event.target.value);
+                        setPerformanceConnectionId('all');
+                      }}
+                      aria-label="Filter performance metrics by source"
+                  >
+                      <option value="all">All sources</option>
+                      <option value="database">Database</option>
+                      <option value="cloud">Cloud</option>
+                  </select>
+                  <select
+                      className="dash-usage-select min-w-0 flex-1"
+                      value={performanceConnectionId}
+                      onChange={(event) => setPerformanceConnectionId(event.target.value)}
+                      aria-label="Filter performance metrics by connection"
+                  >
+                      <option value="all">All connections</option>
+                      {availablePerformanceConnections.map((connection) => (
+                        <option key={connection.id} value={String(connection.id)}>
+                          {connection.name} ({connection.type})
+                        </option>
+                      ))}
+                  </select>
+                </div>
 
                 {performanceLoading && !performanceOverview.updatedAt ? (
                   <p className="py-8 text-center text-[11px] text-slate-400">Loading live performance metrics...</p>
                 ) : performanceError && !performanceOverview.updatedAt ? (
                   <p className="py-8 text-center text-[11px] text-amber-700">{performanceError}</p>
-                ) : currentPerformanceConnections.length === 0 ? (
+                ) : filteredPerformanceConnections.length === 0 ? (
                   <p className="py-8 text-center text-[11px] text-slate-400">
-                    No recent monitoring data available.
+                      {performanceConnectionId === 'all'
+                        ? 'No recent monitoring data available.'
+                        : 'No recent monitoring data for this connection.'}
                   </p>
                 ) : (
                   <div className="mt-2 space-y-2.5">
@@ -1589,7 +1712,7 @@ export default function Dashboard() {
                       <div className="mb-1 flex items-center justify-between">
                         <p className="text-[10px] font-medium text-slate-400">Activity rate · last hour</p>
                         <p className="text-[10px] text-slate-500">
-                          Monitored <b className="text-slate-800">{currentPerformanceConnections.length} / {performanceOverview.connections.length}</b>
+                          Monitored <b className="text-slate-800">{filteredPerformanceConnections.length} / {performanceConnectionId === 'all' ? availablePerformanceConnections.length : 1}</b>
                           {performanceError && <span className="ml-1 text-amber-600">· refresh delayed</span>}
                         </p>
                       </div>
@@ -1791,10 +1914,12 @@ export default function Dashboard() {
                         <th className="px-3.5 py-2.5 text-right rounded-r-lg">ACTIONS</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 font-medium">
+                    <tbody className="font-medium">
                       {pageConnections.map((conn, pageIndex) => {
                         const idx = firstConnIndex + pageIndex;
                         const isConnected = conn.status !== 'disconnected';
+                        const canPrioritize = Boolean(conn._id) && !String(conn._id).startsWith('mock-');
+                        const isPrioritized = prioritizedConnectionIds.has(String(conn._id));
 
                         // Database badge colors matching screenshot
                         const getDbBadge = () => {
@@ -1879,6 +2004,21 @@ export default function Dashboard() {
                             {/* ACTIONS */}
                             <td className="px-3.5 py-3 text-right">
                               <div className="inline-flex items-center justify-end gap-2">
+                                {canPrioritize && (
+                                  <button
+                                    type="button"
+                                    className={`dash-priority-btn ${isPrioritized ? 'is-marked' : ''}`}
+                                    aria-label={`${isPrioritized ? 'Remove priority mark' : 'Mark as priority'}: ${conn.name}`}
+                                    aria-pressed={isPrioritized}
+                                    title={isPrioritized ? 'Remove priority mark' : 'Mark as priority'}
+                                    disabled={prioritySaving}
+                                    onClick={() => toggleConnectionPriority(conn._id)}
+                                  >
+                                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                                      <path d="m12 2.8 2.86 5.79 6.39.93-4.62 4.5 1.09 6.36L12 17.37l-5.72 3.01 1.09-6.36-4.62-4.5 6.39-.93L12 2.8Z" />
+                                    </svg>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleOpenEditConnModal(conn)}

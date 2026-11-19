@@ -8,6 +8,8 @@ const { restoreMaskedPassword } = require('../utils/connectionString');
 const { mergeViews } = require('../utils/viewUtils');
 const { splitOracleStatements } = require('../utils/oracleQueryUtils');
 const BinlogState = require('../models/binlogStateModel');
+const { collectDatabaseStats } = require('../utils/databaseStatsCollector');
+const { getStatsTrends, recordStatsSnapshot } = require('../utils/databaseStatsHistory');
 
 const getObjectCounts = async (conn, type, database) => {
   const counts = { totalTables: 0, views: 0, procedures: 0, functions: 0, triggers: 0, indexes: 0, constraints: 0 };
@@ -1219,7 +1221,7 @@ exports.runQuery = async (req, res) => {
     // Check and save slow query if threshold exceeded
     try {
       const { saveSlowQuery } = require('./slowQueryController');
-      await saveSlowQuery(id, req.user.id, query, executionTime, rowsAffected);
+      await saveSlowQuery(id, req.user.id, query, executionTime, rowsAffected, req.app.get('io'));
     } catch (sqErr) {
       console.error('Slow query check error:', sqErr.message);
     }
@@ -1351,7 +1353,7 @@ exports.runQuery = async (req, res) => {
     // Slow query check karo — 100ms se zyada?
     try {
       const { saveSlowQuery } = require('./slowQueryController');
-      await saveSlowQuery(id, req.user.id, query, executionTime, rowsAffected);
+      await saveSlowQuery(id, req.user.id, query, executionTime, rowsAffected, req.app.get('io'));
     } catch (slowQueryErr) {
       console.error('Failed to log slow query:', slowQueryErr.message);
     }
@@ -1382,88 +1384,14 @@ exports.getDatabaseStats = async (req, res) => {
 
     const database = req.query.database || connection.database;
     const { conn, type } = await getConnection(connection, database);
-    let stats = {};
+    const stats = await collectDatabaseStats(conn, type, database);
 
-    if (type === 'mysql') {
-      const [size] = await conn.execute(`
-        SELECT 
-          ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS sizeMB
-        FROM information_schema.tables
-        WHERE table_schema = ?
-      `, [database]);
-
-      const [tables] = await conn.execute(`
-        SELECT COUNT(*) as count 
-        FROM information_schema.tables 
-        WHERE table_schema = ?
-      `, [database]);
-
-      const [processes] = await conn.execute('SHOW PROCESSLIST');
-
-      stats = {
-        type: 'mysql',
-        database: database,
-        sizeMB: size[0]?.sizeMB || 0,
-        totalTables: tables[0]?.count || 0,
-        activeConnections: processes.length,
-      };
-    }
-
-    else if (type === 'postgresql') {
-      const size = await conn.query(
-        `SELECT pg_size_pretty(pg_database_size($1)) AS size`,
-        [database]
-      );
-      const tables = await conn.query(`
-        SELECT COUNT(*) FROM information_schema.tables
-        WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-          AND table_type IN ('BASE TABLE', 'VIEW')
-      `);
-      stats = {
-        type: 'postgresql',
-        database: database,
-        size: size.rows[0]?.size || '0 MB',
-        totalTables: parseInt(tables.rows[0]?.count || 0),
-      };
-    }
-
-    else if (type === 'mongodb') {
-      const db = conn.db(database || 'test');
-      const dbStats = await db.stats();
-      stats = {
-        type: 'mongodb',
-        database: database,
-        collections: dbStats.collections || 0,
-        documents: dbStats.objects,
-        sizeMB: (dbStats.dataSize / 1024 / 1024).toFixed(2),
-      };
-    }
-
-    else if (type === 'oracle') {
-      const sizeResult = await conn.execute(`
-        SELECT ROUND(SUM(bytes) / 1024 / 1024, 2) AS SIZEMB FROM user_segments
-      `);
-      const tablesResult = await conn.execute(`
-        SELECT COUNT(*) AS COUNT FROM user_tables
-      `);
-      
-      let activeConnections = 1;
-      try {
-        const connResult = await conn.execute(`
-          SELECT COUNT(*) AS COUNT FROM v$session WHERE status = 'ACTIVE'
-        `);
-        activeConnections = connResult.rows[0]?.COUNT || connResult.rows[0]?.count || 1;
-      } catch (err) {
-        // Fallback
-      }
-
-      stats = {
-        type: 'oracle',
-        database: database,
-        sizeMB: sizeResult.rows[0]?.SIZEMB || sizeResult.rows[0]?.sizemb || 0,
-        totalTables: tablesResult.rows[0]?.COUNT || tablesResult.rows[0]?.count || 0,
-        activeConnections,
-      };
+    // Compare with history for the Overview cards, then remember these numbers
+    try {
+      stats.trends = await getStatsTrends({ connectionId: connection._id, database: stats.database });
+      await recordStatsSnapshot({ connectionId: connection._id, database: stats.database, stats });
+    } catch (historyErr) {
+      console.warn('Stats history unavailable:', historyErr.message);
     }
 
     res.status(200).json({ success: true, stats });

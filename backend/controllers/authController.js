@@ -162,7 +162,14 @@ exports.changePassword = async (req, res) => {
 // SAVE OWN APP SETTINGS
 exports.updatePreferences = async (req, res) => {
   try {
-    const { defaultLanding, sidebarOpenByDefault, reduceMotion, fontSize } = req.body;
+    const {
+      defaultLanding,
+      sidebarOpenByDefault,
+      reduceMotion,
+      fontSize,
+      notifications,
+      prioritizedConnections,
+    } = req.body;
     const updates = {};
 
     if (defaultLanding !== undefined) {
@@ -179,6 +186,30 @@ exports.updatePreferences = async (req, res) => {
     }
     if (sidebarOpenByDefault !== undefined) updates['preferences.sidebarOpenByDefault'] = Boolean(sidebarOpenByDefault);
     if (reduceMotion !== undefined) updates['preferences.reduceMotion'] = Boolean(reduceMotion);
+    if (notifications !== undefined) {
+      const notificationKeys = ['enabled', 'connectionDown', 'highResource', 'slowQueries'];
+      if (
+        !notifications
+        || typeof notifications !== 'object'
+        || Array.isArray(notifications)
+        || Object.keys(notifications).some((key) => !notificationKeys.includes(key))
+        || Object.values(notifications).some((value) => typeof value !== 'boolean')
+      ) {
+        return res.status(400).json({ message: 'Invalid notification settings.' });
+      }
+      Object.entries(notifications).forEach(([key, value]) => {
+        updates[`preferences.notifications.${key}`] = value;
+      });
+    }
+    if (prioritizedConnections !== undefined) {
+      if (
+        !Array.isArray(prioritizedConnections)
+        || prioritizedConnections.some((id) => typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id))
+      ) {
+        return res.status(400).json({ message: 'Invalid priority marks.' });
+      }
+      updates['preferences.prioritizedConnections'] = [...new Set(prioritizedConnections)];
+    }
 
     const user = await User.findByIdAndUpdate(req.user.id, { $set: updates }, {
       returnDocument: "after",

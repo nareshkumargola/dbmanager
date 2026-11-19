@@ -11,6 +11,13 @@ import EditorThemeMenu from '../components/EditorThemeMenu';
 import CopyButtonContent from '../components/CopyButtonContent';
 import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
+import OverviewTrend from '../components/OverviewTrend';
+import EngineIcon from '../components/EngineIcon';
+
+const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'MongoDB', oracle: 'Oracle' };
+
+// Size change under the Database Size card, e.g. "1.25 MB"
+const formatTrendSize = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Number(mb).toFixed(2)} MB`);
 
 // import {
 
@@ -31,6 +38,8 @@ export default function ConnectionDashboard() {
   const fullscreenHighlightRef = useRef(null);
   const lineCounterRef = useRef(null);
   const fullscreenLineCounterRef = useRef(null);
+  const tabbarRef = useRef(null);
+  const tabButtonRefs = useRef(new Map());
 
   const [objects, setObjects] = useState(null);
   const [stats, setStats] = useState(null);
@@ -43,9 +52,29 @@ export default function ConnectionDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('overview');
+  const [tabIndicator, setTabIndicator] = useState({ left: 0, width: 0 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+
+  useEffect(() => {
+    const tabbar = tabbarRef.current;
+    const activeButton = tabButtonRefs.current.get(activeTab);
+    if (!tabbar || !activeButton) return undefined;
+
+    const updateIndicator = () => {
+      const barRect = tabbar.getBoundingClientRect();
+      const buttonRect = activeButton.getBoundingClientRect();
+      setTabIndicator({
+        left: buttonRect.left - barRect.left - tabbar.clientLeft + tabbar.scrollLeft + 15,
+        width: Math.max(0, buttonRect.width - 30),
+      });
+    };
+
+    updateIndicator();
+    window.addEventListener('resize', updateIndicator);
+    return () => window.removeEventListener('resize', updateIndicator);
+  }, [activeTab]);
 
   const startResizingSidebar = (mouseDownEvent) => {
     mouseDownEvent.preventDefault();
@@ -1033,7 +1062,13 @@ export default function ConnectionDashboard() {
     if (!activeDb) return;
     try {
       const res = await API.get(`/connections/${id}/objects?database=${encodeURIComponent(activeDb)}`);
-      setObjects(res.data);
+      setObjects((prev) => ({
+        ...res.data,
+        result: {
+          ...res.data.result,
+          totalTables: res.data.result?.totalTables ?? prev?.result?.totalTables,
+        },
+      }));
     } catch {
       setError('Failed to load database metadata');
     }
@@ -1893,9 +1928,26 @@ export default function ConnectionDashboard() {
 
   const dbType = objects?.type;
   const tables = getTablesArray();
+  const totalTablesCount = Number(objects?.result?.totalTables ?? tables.length);
   const filteredDatabases = databases.filter(db =>
     db.toLowerCase().includes(databaseSearch.toLowerCase().trim())
   );
+
+  // Keep the active database in view in the sidebar list, even when it is far down a long list
+  useEffect(() => {
+    // While the page shows its loading screen the sidebar isn't drawn yet
+    if (!sidebarOpen || !activeDb || loading) return undefined;
+    const timer = setTimeout(() => {
+      const row = document.querySelector('.cd-sb-db.is-selected');
+      const list = row?.closest('.cd-sb-tree');
+      if (!row || !list) return;
+      const rowTop = row.offsetTop - list.offsetTop;
+      if (rowTop < list.scrollTop || rowTop > list.scrollTop + list.clientHeight - row.offsetHeight) {
+        list.scrollTo({ top: Math.max(0, rowTop - 8), behavior: 'smooth' });
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [activeDb, databases.length, sidebarOpen, loading]);
 
   const formatTableSize = (sizeMB, unit) => {
     if (sizeMB === null || sizeMB === undefined || !Number.isFinite(Number(sizeMB))) return 'N/A';
@@ -2216,6 +2268,205 @@ export default function ConnectionDashboard() {
     );
   };
 
+  // The full-screen editor also puts the browser itself in full screen (when the browser allows).
+  // Leaving browser full screen with Esc closes the editor, and closing the editor leaves it.
+  const browserFullscreenRef = useRef(false);
+  const openQueryFullscreen = () => {
+    setIsQueryMaximized(true);
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen()
+        .then(() => { browserFullscreenRef.current = true; })
+        .catch(() => { /* not allowed here: the editor still fills the window */ });
+    }
+  };
+  useEffect(() => {
+    if (!isQueryMaximized) {
+      // Only leave full screen if the editor turned it on (the sign-in page has its own switch)
+      if (browserFullscreenRef.current && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      browserFullscreenRef.current = false;
+      return undefined;
+    }
+    const handleChange = () => {
+      if (!document.fullscreenElement && browserFullscreenRef.current) {
+        browserFullscreenRef.current = false;
+        setIsQueryMaximized(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleChange);
+    return () => document.removeEventListener('fullscreenchange', handleChange);
+  }, [isQueryMaximized]);
+
+  // Query output: messages and the result table. It shows under the editor, or inside the
+  // full-screen editor while that is open, so a result never hides behind it.
+  const hasQueryOutput = Boolean(queryLoading || queryError || queryMsg || queryResults.length > 0);
+  const renderQueryOutput = () => (
+    <>
+                    {queryError && (
+                      <div className="mb-4 bg-red-50 text-red-600 text-sm px-4 py-3 rounded-xl border border-red-200">❌ {queryError}</div>
+                    )}
+                    {queryMsg && !queryError && (
+                      <div className={`mb-4 text-sm px-4 py-3 rounded-xl border flex items-center gap-2 font-medium ${queryMsg.includes('0 rows') || queryMsg.includes('No data')
+                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                          : 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                        }`}>
+                        <span>{queryMsg.includes('0 rows') || queryMsg.includes('No data') ? '⚠️' : '✅'}</span>
+                        <span>{queryMsg}</span>
+                      </div>
+                    )}
+                    {queryResults.length > 0 && (
+                      <div className="cd-panel bg-white rounded-xl border border-gray-200 overflow-hidden mb-4 shadow-3xs">
+                        {/* Results Header with Top Pagination & Export controls */}
+                        <div className="px-5 py-3.5 border-b border-gray-150 bg-gray-50/90 flex items-center justify-between flex-wrap gap-3 select-none">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-gray-800">📋 Output Dataset</span>
+                            <span className="text-[10px] bg-[#0d9da4]/10 text-[#0d9da4] px-2 py-0.5 rounded-full font-bold">
+                              {totalResultRows} records
+                            </span>
+                            {sortColumn && (
+                              <span className="text-[10px] bg-amber-100 text-amber-900 font-bold px-2 py-0.5 rounded-full flex items-center gap-1 font-mono">
+                                <span>Sorted: {sortColumn} ({sortDirection === 'asc' ? '🔼 Asc' : '🔽 Desc'})</span>
+                                <button
+                                  type="button"
+                                  onClick={() => { setSortColumn(null); setSortDirection(null); }}
+                                  className="hover:text-rose-600 ml-1 font-bold cursor-pointer"
+                                  title="Clear sort"
+                                >
+                                  ✕
+                                </button>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-4 flex-wrap">
+                            {/* TOP PAGINATION CONTROLS */}
+                            {totalResultRows > 0 && (
+                              <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-1.5 text-xs text-gray-600 font-medium">
+                                  <span>Rows:</span>
+                                  <select
+                                    value={resultRowsPerPage}
+                                    onChange={(e) => {
+                                      setResultRowsPerPage(Number(e.target.value));
+                                      setResultPage(1);
+                                    }}
+                                    className="text-xs font-bold px-2 py-1 bg-white border border-gray-300 rounded-lg text-gray-800 outline-none focus:border-teal-500 cursor-pointer shadow-3xs"
+                                  >
+                                    <option value={10}>10 per page</option>
+                                    <option value={20}>20 per page</option>
+                                    <option value={30}>30 per page</option>
+                                    <option value={50}>50 per page</option>
+                                    <option value={100}>100 per page</option>
+                                  </select>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setResultPage(prev => Math.max(prev - 1, 1))}
+                                    disabled={resultPage === 1}
+                                    className="px-2.5 py-1 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-3xs"
+                                  >
+                                    ← Prev
+                                  </button>
+
+                                  <span className="text-xs font-bold text-gray-700 font-mono px-1">
+                                    {resultPage} / {totalResultPages}
+                                  </span>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setResultPage(prev => Math.min(prev + 1, totalResultPages))}
+                                    disabled={resultPage >= totalResultPages}
+                                    className="px-2.5 py-1 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-3xs"
+                                  >
+                                    Next →
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Export Actions */}
+                            <div className="flex items-center gap-1.5 border-l border-gray-200 pl-3">
+                              <span className="text-[10px] text-gray-400 font-medium mr-1">Export:</span>
+                              <button
+                                type="button"
+                                onClick={() => exportResults('csv')}
+                                title="Download results as CSV spreadsheet"
+                                className="px-2.5 py-1 bg-white border border-gray-200 hover:border-gray-300 text-gray-700 text-[10px] font-bold rounded-lg transition shadow-3xs flex items-center gap-1 cursor-pointer"
+                              >
+                                📥 CSV
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => exportResults('json')}
+                                title="Download results as JSON file"
+                                className="px-2.5 py-1 bg-white border border-gray-200 hover:border-gray-300 text-gray-700 text-[10px] font-bold rounded-lg transition shadow-3xs flex items-center gap-1 cursor-pointer"
+                              >
+                                📥 JSON
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm text-left">
+                            <thead className="bg-gray-50/80 border-b border-gray-200 select-none">
+                              <tr>
+                                {queryColumns.map((col, i) => {
+                                  const isSorted = sortColumn === col;
+                                  return (
+                                    <th
+                                      key={i}
+                                      onClick={() => handleHeaderSort(col)}
+                                      className="px-4 py-3 text-xs font-bold text-gray-600 uppercase whitespace-nowrap cursor-pointer hover:bg-gray-100 hover:text-gray-900 transition-colors"
+                                      title={`Click to sort by ${col}`}
+                                    >
+                                      <div className="flex items-center gap-1.5">
+                                        <span>{col}</span>
+                                        <span className="text-[11px]">
+                                          {isSorted
+                                            ? sortDirection === 'asc' ? '🔼' : '🔽'
+                                            : '↕️'}
+                                        </span>
+                                      </div>
+                                    </th>
+                                  );
+                                })}
+                                <th className="px-4 py-3 text-right text-xs font-bold text-gray-600 uppercase whitespace-nowrap">
+                                  Action
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100 font-mono text-xs">
+                              {paginatedQueryResults.map((row, i) => (
+                                <tr key={i} className="hover:bg-gray-50/80 transition-colors">
+                                  {queryColumns.map((col, j) => (
+                                    <td key={j} className="px-4 py-3 text-gray-700 whitespace-nowrap">
+                                      {row[col] === null ? (
+                                        <span className="text-gray-300 italic font-sans text-[11px]">null</span>
+                                      ) : String(row[col])}
+                                    </td>
+                                  ))}
+                                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => openInNewQueryTab(getInsertCopyCommand(row), 'Insert Copy Command')}
+                                      title="Insert a generated row insert command into a new query tab"
+                                      className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap"
+                                    >
+                                      Insert Copy Command
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+    </>
+  );
+
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -2241,102 +2492,86 @@ export default function ConnectionDashboard() {
             isResizingSidebar ? 'select-none transition-none' : 'transition-[width] duration-200'
           }`}
         >
-          {/* Top Section: Connections Header + Add Button */}
-          <div className="p-3 border-b border-gray-100">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                <svg className="w-4 h-4 text-[#0d9488] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <span>Connections</span>
-              </div>
+          {/* Top: the open connection */}
+          <div className="cd-sb-section">
+            <div className="cd-sb-head">
+              <span className="cd-sb-label">Connection</span>
               <button
+                type="button"
                 onClick={() => navigate('/connections')}
-                className="w-5 h-5 rounded-full bg-[#0d9488] hover:bg-[#0f766e] text-white flex items-center justify-center text-xs font-bold transition shadow-2xs cursor-pointer"
-                title="Manage Connections"
+                className="cd-sb-icon-btn is-primary"
+                title="Manage connections"
+                aria-label="Manage connections"
               >
-                +
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
               </button>
             </div>
 
-            {/* Active Connection Card matching media_1793250600314_2d11b859.png */}
-            <div className="bg-[#f0fbfb] border border-teal-200/90 rounded-xl p-2.5 flex items-center justify-between">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-[#e0f7f6] text-[#0d9488] flex items-center justify-center shrink-0">
-                  <svg className="w-4.5 h-4.5 text-[#0d9488]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                    <ellipse cx="12" cy="5" rx="8" ry="3" />
-                    <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
-                    <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
-                  </svg>
-                </div>
-                <div className="leading-tight min-w-0">
-                  <p className="text-xs font-bold text-slate-900 truncate">
-                    {connectionName || objects?.name || 'HRMS'}
-                  </p>
-                  <p className="text-[10px] text-slate-400 font-mono truncate mt-0.5">
-                    {connectionDetails?.host || 'localhost'}:{connectionDetails?.port || (dbType === 'mysql' ? 3306 : dbType === 'postgresql' ? 5432 : 27017)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-teal-100 text-teal-800">
-                  {dbType || 'MySQL'}
-                </span>
+            <div className="cd-sb-conn">
+              <span className="cd-sb-conn-logo"><EngineIcon type={dbType} size={22} /></span>
+              <div className="min-w-0 flex-1">
+                <p className="cd-sb-conn-name" title={connectionName || objects?.name || ''}>
+                  {connectionName || objects?.name || 'Loading...'}
+                </p>
+                <p className="cd-sb-conn-meta">
+                  <span className="cd-sb-conn-status" title="Connected">
+                    <span className="cd-sb-dot" aria-hidden="true" />
+                    {ENGINE_LABELS[dbType] || dbType || '—'}
+                  </span>
+                  {connectionDetails?.host && (
+                    <span className="cd-sb-conn-host" title={`${connectionDetails.host}${connectionDetails.port ? `:${connectionDetails.port}` : ''}`}>
+                      {connectionDetails.host}{connectionDetails.port ? `:${connectionDetails.port}` : ''}
+                    </span>
+                  )}
+                </p>
               </div>
             </div>
-
-            {/* Dashboard Back Link */}
-            <button
-              onClick={() => navigate('/dashboard')}
-              className="mt-2 w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg transition cursor-pointer"
-            >
-              <svg className="w-4 h-4 text-[#0d9488] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-              </svg>
-              <span>Dashboard</span>
-            </button>
           </div>
 
-          {/* Database Explorer Section */}
-          <div className="p-3 border-b border-gray-100">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-bold text-slate-700">Database Explorer</span>
+          {/* Database Explorer: search and the list of databases */}
+          <div className="cd-sb-section">
+            <div className="cd-sb-head">
+              <span className="cd-sb-label">
+                Database Explorer
+                <span className="cd-sb-label-count">{databases.length}</span>
+              </span>
               <button
+                type="button"
                 onClick={refreshDatabases}
-                className="text-teal-600 hover:text-teal-800 text-xs transition p-0.5 cursor-pointer"
+                className="cd-sb-icon-btn"
                 title="Refresh databases"
+                aria-label="Refresh databases"
               >
-                <svg className="w-3.5 h-3.5 text-teal-600 hover:text-teal-800 transition" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5" /></svg>
               </button>
             </div>
 
-            <div className="relative">
-              <span className="absolute inset-y-0 left-2.5 flex items-center pointer-events-none text-teal-600">
-                <svg className="w-3.5 h-3.5 text-teal-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <circle cx="11" cy="11" r="7" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </span>
+            <div className="cd-sb-search">
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4.35-4.35" />
+              </svg>
               <input
                 type="search"
                 value={databaseSearch}
                 onChange={(e) => setDatabaseSearch(e.target.value)}
-                placeholder="Search database objects..."
-                className="w-full pl-7 pr-2.5 py-1.5 border border-gray-200 rounded-lg text-xs bg-slate-50 focus:bg-white focus:border-[#0d9488] outline-none transition"
+                placeholder="Search databases..."
+                aria-label="Search databases"
               />
+              {databaseSearch && (
+                <button type="button" className="cd-sb-search-clear" onClick={() => setDatabaseSearch('')} aria-label="Clear search">
+                  <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.6} strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+                </button>
+              )}
             </div>
           </div>
 
           {/* Database Tree List */}
-          <div className="overflow-y-auto flex-1 p-2 space-y-1">
+          <div className="cd-sb-tree overflow-y-auto flex-1">
             {databases.length === 0 ? (
-              <p className="text-[10px] text-gray-400 px-3 py-3">No databases found</p>
+              <p className="cd-sb-empty">No databases found</p>
             ) : filteredDatabases.length === 0 ? (
-              <p className="text-[10px] text-gray-400 px-3 py-3">No matching databases</p>
+              <p className="cd-sb-empty">No database matches "{databaseSearch.trim()}"</p>
             ) : (
               filteredDatabases.map((db, i) => {
                 const isSelected = activeDb === db;
@@ -2352,43 +2587,52 @@ export default function ConnectionDashboard() {
                 const constraintsCount = getObjectCount(objectCounts.constraints);
 
                 return (
-                  <div key={i} className="rounded-lg overflow-hidden">
+                  <div key={i} className="cd-sb-db-wrap">
                     <div
-                      className={`w-full text-left px-2.5 py-1.5 text-xs font-bold transition flex items-center justify-between cursor-pointer rounded-lg ${
-                        isSelected
-                          ? 'cd-tree-active cd-tree-text font-bold'
-                          : 'cd-tree-text hover:bg-slate-50'
-                      }`}
+                      className={`cd-sb-db ${isSelected ? 'is-selected' : ''} ${isExpanded ? 'is-open' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isExpanded}
+                      aria-current={isSelected ? 'true' : undefined}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          selectDatabase(db);
+                          setExpandedDbs((prev) => ({ ...prev, [db]: !isExpanded }));
+                        }
+                      }}
                       onClick={() => {
                         selectDatabase(db);
                         setExpandedDbs((prev) => ({ ...prev, [db]: !isExpanded }));
                       }}
                       title={db}
                     >
-                      <div className="flex items-center gap-1.5 truncate">
-                        <span
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setExpandedDbs((prev) => ({ ...prev, [db]: !isExpanded }));
-                          }}
-                          className="p-0.5 cd-tree-text flex items-center justify-center cursor-pointer"
-                        >
-                          <svg className={`w-2.5 h-2.5 transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-                          </svg>
-                        </span>
-                        <svg className="w-3.5 h-3.5 shrink-0 cd-tree-db-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                      <span
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedDbs((prev) => ({ ...prev, [db]: !isExpanded }));
+                        }}
+                        className="cd-sb-chevron"
+                        aria-hidden="true"
+                      >
+                        <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.6}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                        </svg>
+                      </span>
+                      <span className="cd-sb-db-icon" aria-hidden="true">
+                        <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
                           <ellipse cx="12" cy="5" rx="8" ry="3" />
                           <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
                           <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
                         </svg>
-                        <span className="cd-tree-db-name truncate">{db}</span>
-                      </div>
+                      </span>
+                      <span className="cd-sb-db-name">{db}</span>
+                      {isSelected && <span className="cd-sb-db-badge">Active</span>}
                     </div>
 
-                    {/* Sub-tree Folders matching media_1793250600314_2d11b859.png */}
+                    {/* Objects inside the active database */}
                     {isExpanded && isSelected && (
-                      <div className="pl-4 py-1 space-y-0.5 text-xs">
+                      <div className="cd-sb-children">
                         {/* Tables */}
                         <button
  style={{ '--tc': '#2563eb' }}
@@ -2676,7 +2920,7 @@ export default function ConnectionDashboard() {
           </div>
 
           {/* 2. Navigation Tabs Bar */}
-          <div className="cd-tabbar shrink-0" role="tablist">
+          <div ref={tabbarRef} className="cd-tabbar shrink-0" role="tablist">
             {[
               { id: 'overview', label: 'Overview', icon: <path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4v4h6V4zM4 20h6v-3H4z" /> },
               { id: 'table', label: 'Table Data', icon: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 4v16" /></> },
@@ -2689,6 +2933,10 @@ export default function ConnectionDashboard() {
               return (
                 <button
                   key={tab.id}
+                  ref={(element) => {
+                    if (element) tabButtonRefs.current.set(tab.id, element);
+                    else tabButtonRefs.current.delete(tab.id);
+                  }}
                   type="button"
                   role="tab"
                   aria-selected={isActive}
@@ -2712,6 +2960,11 @@ export default function ConnectionDashboard() {
                 </button>
               );
             })}
+            <span
+              className="cd-tab-indicator"
+              style={{ left: tabIndicator.left, width: tabIndicator.width }}
+              aria-hidden="true"
+            />
           </div>
 
           {/* 3. Main Body Scrollable Viewport */}
@@ -2753,13 +3006,7 @@ export default function ConnectionDashboard() {
                               ? (Number(stats.sizeMB) >= 1024 ? `${(Number(stats.sizeMB) / 1024).toFixed(2)} GB` : `${Number(stats.sizeMB).toFixed(2)} MB`)
                               : (stats?.size || '—')}
                           </h3>
-                          <div className="flex items-center gap-1 mt-1 text-[11px]">
-                            <span className="font-semibold text-emerald-600 flex items-center gap-0.5">
-                              <span>↑</span>
-                              <span>12%</span>
-                            </span>
-                            <span className="text-slate-400 font-normal">vs last week</span>
-                          </div>
+                          <OverviewTrend kind="percent" current={stats?.sizeMB} base={stats?.trends?.sizeMB} format={formatTrendSize} loading={!stats} />
                         </div>
                       </div>
 
@@ -2776,9 +3023,7 @@ export default function ConnectionDashboard() {
                           <h3 className="text-2xl font-black text-slate-900 tracking-tight leading-tight mt-0.5">
                             {stats?.totalTables ?? tables?.length ?? '—'}
                           </h3>
-                          <p className="text-[11px] font-normal text-slate-400 mt-1">
-                            0 new this week
-                          </p>
+                          <OverviewTrend current={stats?.totalTables} base={stats?.trends?.totalTables} format={(n) => `${n} ${n === 1 ? 'table' : 'tables'}`} loading={!stats} />
                         </div>
                       </div>
 
@@ -2797,13 +3042,7 @@ export default function ConnectionDashboard() {
                           <h3 className="text-2xl font-black text-slate-900 tracking-tight leading-tight mt-0.5">
                             {stats?.activeConnections ?? '—'}
                           </h3>
-                          <div className="flex items-center gap-1.5 mt-1 text-[11px]">
-                            <span className="bg-[#dcfce7] text-[#16a34a] font-bold text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5 leading-none">
-                              <span>↓</span>
-                              <span>2</span>
-                            </span>
-                            <span className="text-slate-400 font-normal">vs last hour</span>
-                          </div>
+                          <OverviewTrend current={stats?.activeConnections} base={stats?.trends?.activeConnections} loading={!stats} />
                         </div>
                       </div>
 
@@ -2819,9 +3058,7 @@ export default function ConnectionDashboard() {
                           <h3 className="text-2xl font-black text-slate-900 tracking-tight leading-tight mt-0.5">
                             {Array.isArray(objects?.result?.triggers) ? objects.result.triggers.length : (stats?.triggers ?? 0)}
                           </h3>
-                          <p className="text-[11px] font-normal text-slate-400 mt-1">
-                            0 changed this week
-                          </p>
+                          <OverviewTrend current={stats?.triggers} base={stats?.trends?.triggers} format={(n) => `${n} ${n === 1 ? 'trigger' : 'triggers'}`} loading={!stats} />
                         </div>
                       </div>
                     </div>
@@ -3249,7 +3486,7 @@ export default function ConnectionDashboard() {
                                   : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                                 }`}
                             >
-                              <span>📋</span> Tables ({objects?.result?.totalTables ?? (Array.isArray(objects?.result?.tables) ? objects.result.tables.length : 0)})
+                              <span>📋</span> {dbType === 'mongodb' ? 'Total Collections' : 'Total Tables'} ({totalTablesCount.toLocaleString()})
                             </button>
 
                             <button
@@ -3328,8 +3565,8 @@ export default function ConnectionDashboard() {
 
                         {/* 1. TABLES VIEW */}
                         {dbObjectType === 'tables' && (() => {
-                          const totalTablesCount = processedTablesList.length;
-                          const totalTablesListPages = Math.ceil(totalTablesCount / tablesListRowsPerPage) || 1;
+                          const filteredTableCount = processedTablesList.length;
+                          const totalTablesListPages = Math.ceil(filteredTableCount / tablesListRowsPerPage) || 1;
                           const startIdx = (tablesListPage - 1) * tablesListRowsPerPage;
                           const pageTables = processedTablesList.slice(startIdx, startIdx + tablesListRowsPerPage);
                           const maxSize = Math.max(0, ...processedTablesList.map((t) => Number(t.sizeMB) || 0));
@@ -3345,8 +3582,8 @@ export default function ConnectionDashboard() {
                               <div className="cd-section-head">
                                 <div>
                                   <h3 className="cd-section-title flex items-center gap-2">
-                                    {objectLabel}
-                                    <span className="cd-count-chip">{tables.length.toLocaleString()}</span>
+                                    {dbType === 'mongodb' ? 'Collections' : 'Total Tables'}
+                                    <span className="cd-count-chip">{totalTablesCount.toLocaleString()}</span>
                                   </h3>
                                   <p className="cd-section-sub">Open a {dbType === 'mongodb' ? 'collection' : 'table'} to browse, filter, edit and export its data.</p>
                                 </div>
@@ -3421,7 +3658,7 @@ export default function ConnectionDashboard() {
                                   <p className="text-[14px] font-semibold text-slate-800">No {objectLabel.toLowerCase()} found</p>
                                   <p className="mt-1 text-[12.5px] text-slate-500">This database schema is empty.</p>
                                 </div>
-                              ) : totalTablesCount === 0 ? (
+                              ) : filteredTableCount === 0 ? (
                                 <div className="cd-panel cd-empty">
                                   <p className="text-[14px] font-semibold text-slate-800">No matches for "{tableSearch}"</p>
                                   <button type="button" onClick={() => { setTableSearch(''); setTablesListPage(1); }} className="cd-btn-outline mt-3">Clear search</button>
@@ -3497,7 +3734,7 @@ export default function ConnectionDashboard() {
 
                                   <div className="cd-table-footer">
                                     <span>
-                                      Showing <b>{startIdx + 1}</b>–<b>{Math.min(startIdx + tablesListRowsPerPage, totalTablesCount)}</b> of <b>{totalTablesCount.toLocaleString()}</b> {objectLabel.toLowerCase()}
+                                      Showing <b>{startIdx + 1}</b>–<b>{Math.min(startIdx + tablesListRowsPerPage, filteredTableCount)}</b> of <b>{filteredTableCount.toLocaleString()}</b> {objectLabel.toLowerCase()}
                                     </span>
                                     {renderPager(tablesListPage, totalTablesListPages, (p) => setTablesListPage(Math.min(Math.max(p, 1), totalTablesListPages)))}
                                   </div>
@@ -5060,7 +5297,7 @@ export default function ConnectionDashboard() {
                               <span className="hidden lg:inline">{editorTheme.label} · {editorFontSize}px</span>
                               <button
                                 type="button"
-                                onClick={() => setIsQueryMaximized(true)}
+                                onClick={openQueryFullscreen}
                                 title="Open the editor in fullscreen"
                                 className="cd-btn-outline"
                               >
@@ -5122,8 +5359,9 @@ export default function ConnectionDashboard() {
 
                     {/* Full-screen Editor Modal */}
                     {isQueryMaximized && (
-                      <div className="fixed inset-0 z-50 bg-gray-950/70 backdrop-blur-xs flex items-center justify-center p-6 text-left">
-                        <div className="bg-white rounded-xl shadow-2xl border border-gray-250 w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden">
+                      <div className="fixed inset-0 z-[60] bg-white flex text-left" role="dialog" aria-modal="true" aria-label="Full-screen query editor">
+                        {/* Fills the whole screen: editor on top, the output of the last run underneath */}
+                        <div className="bg-white w-full h-full flex flex-col overflow-hidden">
 
                           {/* Header */}
                           <div className="px-5 py-4 border-b border-gray-250 flex items-center justify-between bg-gray-50">
@@ -5195,7 +5433,8 @@ export default function ConnectionDashboard() {
 
                           {/* Editor Body */}
                           <div className="flex-1 p-5 bg-gray-50/50 flex flex-col min-h-0">
-                            <div className="flex-1 flex gap-4 items-stretch min-h-0">
+                            {/* With output to show, the editor keeps 45% of the height and the output scrolls below */}
+                            <div className={`${hasQueryOutput ? 'basis-[45%] grow-0 shrink-0' : 'flex-1'} flex gap-4 items-stretch min-h-0`}>
                               {/* Left Side: Fullscreen Editor Panel */}
                               <div className="flex-1 flex flex-col min-w-0">
                                 {/* Query Tabs Bar (Fullscreen) */}
@@ -5355,6 +5594,19 @@ export default function ConnectionDashboard() {
                                 </div>
                               )}
                             </div>
+
+                            {/* Output of the last run, inside the full-screen editor */}
+                            {hasQueryOutput && (
+                              <div className="cd-fs-output mt-4 flex-1 min-h-0 overflow-auto" aria-live="polite">
+                                {queryLoading && (
+                                  <div className="mb-4 text-sm px-4 py-3 rounded-xl border border-gray-200 bg-white text-gray-600 flex items-center gap-2">
+                                    <span className="w-4 h-4 border-2 border-gray-300 border-t-[#0d9da4] rounded-full animate-spin" aria-hidden="true" />
+                                    Running query...
+                                  </div>
+                                )}
+                                {renderQueryOutput()}
+                              </div>
+                            )}
                           </div>
 
                           {/* Footer */}
@@ -5366,10 +5618,7 @@ export default function ConnectionDashboard() {
                               Close Editor
                             </button>
                             <button
-                              onClick={() => {
-                                runQuery();
-                                setIsQueryMaximized(false);
-                              }}
+                              onClick={() => runQuery()}
                               disabled={queryLoading}
                               className="px-6 py-2 bg-gray-900 text-white text-xs font-bold rounded-lg hover:bg-gray-800 disabled:opacity-60 shadow-md transition"
                             >
@@ -5380,169 +5629,7 @@ export default function ConnectionDashboard() {
                         </div>
                       </div>
                     )}
-                    {queryError && (
-                      <div className="mb-4 bg-red-50 text-red-600 text-sm px-4 py-3 rounded-xl border border-red-200">❌ {queryError}</div>
-                    )}
-                    {queryMsg && !queryError && (
-                      <div className={`mb-4 text-sm px-4 py-3 rounded-xl border flex items-center gap-2 font-medium ${queryMsg.includes('0 rows') || queryMsg.includes('No data')
-                          ? 'bg-amber-50 text-amber-900 border-amber-200'
-                          : 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                        }`}>
-                        <span>{queryMsg.includes('0 rows') || queryMsg.includes('No data') ? '⚠️' : '✅'}</span>
-                        <span>{queryMsg}</span>
-                      </div>
-                    )}
-                    {queryResults.length > 0 && (
-                      <div className="cd-panel bg-white rounded-xl border border-gray-200 overflow-hidden mb-4 shadow-3xs">
-                        {/* Results Header with Top Pagination & Export controls */}
-                        <div className="px-5 py-3.5 border-b border-gray-150 bg-gray-50/90 flex items-center justify-between flex-wrap gap-3 select-none">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-gray-800">📋 Output Dataset</span>
-                            <span className="text-[10px] bg-[#0d9da4]/10 text-[#0d9da4] px-2 py-0.5 rounded-full font-bold">
-                              {totalResultRows} records
-                            </span>
-                            {sortColumn && (
-                              <span className="text-[10px] bg-amber-100 text-amber-900 font-bold px-2 py-0.5 rounded-full flex items-center gap-1 font-mono">
-                                <span>Sorted: {sortColumn} ({sortDirection === 'asc' ? '🔼 Asc' : '🔽 Desc'})</span>
-                                <button
-                                  type="button"
-                                  onClick={() => { setSortColumn(null); setSortDirection(null); }}
-                                  className="hover:text-rose-600 ml-1 font-bold cursor-pointer"
-                                  title="Clear sort"
-                                >
-                                  ✕
-                                </button>
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-4 flex-wrap">
-                            {/* TOP PAGINATION CONTROLS */}
-                            {totalResultRows > 0 && (
-                              <div className="flex items-center gap-3">
-                                <div className="flex items-center gap-1.5 text-xs text-gray-600 font-medium">
-                                  <span>Rows:</span>
-                                  <select
-                                    value={resultRowsPerPage}
-                                    onChange={(e) => {
-                                      setResultRowsPerPage(Number(e.target.value));
-                                      setResultPage(1);
-                                    }}
-                                    className="text-xs font-bold px-2 py-1 bg-white border border-gray-300 rounded-lg text-gray-800 outline-none focus:border-teal-500 cursor-pointer shadow-3xs"
-                                  >
-                                    <option value={10}>10 per page</option>
-                                    <option value={20}>20 per page</option>
-                                    <option value={30}>30 per page</option>
-                                    <option value={50}>50 per page</option>
-                                    <option value={100}>100 per page</option>
-                                  </select>
-                                </div>
-
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setResultPage(prev => Math.max(prev - 1, 1))}
-                                    disabled={resultPage === 1}
-                                    className="px-2.5 py-1 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-3xs"
-                                  >
-                                    ← Prev
-                                  </button>
-
-                                  <span className="text-xs font-bold text-gray-700 font-mono px-1">
-                                    {resultPage} / {totalResultPages}
-                                  </span>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => setResultPage(prev => Math.min(prev + 1, totalResultPages))}
-                                    disabled={resultPage >= totalResultPages}
-                                    className="px-2.5 py-1 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-3xs"
-                                  >
-                                    Next →
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Export Actions */}
-                            <div className="flex items-center gap-1.5 border-l border-gray-200 pl-3">
-                              <span className="text-[10px] text-gray-400 font-medium mr-1">Export:</span>
-                              <button
-                                type="button"
-                                onClick={() => exportResults('csv')}
-                                title="Download results as CSV spreadsheet"
-                                className="px-2.5 py-1 bg-white border border-gray-200 hover:border-gray-300 text-gray-700 text-[10px] font-bold rounded-lg transition shadow-3xs flex items-center gap-1 cursor-pointer"
-                              >
-                                📥 CSV
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => exportResults('json')}
-                                title="Download results as JSON file"
-                                className="px-2.5 py-1 bg-white border border-gray-200 hover:border-gray-300 text-gray-700 text-[10px] font-bold rounded-lg transition shadow-3xs flex items-center gap-1 cursor-pointer"
-                              >
-                                📥 JSON
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-sm text-left">
-                            <thead className="bg-gray-50/80 border-b border-gray-200 select-none">
-                              <tr>
-                                {queryColumns.map((col, i) => {
-                                  const isSorted = sortColumn === col;
-                                  return (
-                                    <th
-                                      key={i}
-                                      onClick={() => handleHeaderSort(col)}
-                                      className="px-4 py-3 text-xs font-bold text-gray-600 uppercase whitespace-nowrap cursor-pointer hover:bg-gray-100 hover:text-gray-900 transition-colors"
-                                      title={`Click to sort by ${col}`}
-                                    >
-                                      <div className="flex items-center gap-1.5">
-                                        <span>{col}</span>
-                                        <span className="text-[11px]">
-                                          {isSorted
-                                            ? sortDirection === 'asc' ? '🔼' : '🔽'
-                                            : '↕️'}
-                                        </span>
-                                      </div>
-                                    </th>
-                                  );
-                                })}
-                                <th className="px-4 py-3 text-right text-xs font-bold text-gray-600 uppercase whitespace-nowrap">
-                                  Action
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-100 font-mono text-xs">
-                              {paginatedQueryResults.map((row, i) => (
-                                <tr key={i} className="hover:bg-gray-50/80 transition-colors">
-                                  {queryColumns.map((col, j) => (
-                                    <td key={j} className="px-4 py-3 text-gray-700 whitespace-nowrap">
-                                      {row[col] === null ? (
-                                        <span className="text-gray-300 italic font-sans text-[11px]">null</span>
-                                      ) : String(row[col])}
-                                    </td>
-                                  ))}
-                                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                                    <button
-                                      type="button"
-                                      onClick={() => openInNewQueryTab(getInsertCopyCommand(row), 'Insert Copy Command')}
-                                      title="Insert a generated row insert command into a new query tab"
-                                      className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap"
-                                    >
-                                      Insert Copy Command
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
+                    {!isQueryMaximized && renderQueryOutput()}
                   </div>
                 )}
 

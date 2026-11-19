@@ -137,9 +137,56 @@ const readLayout = () => {
 
 export default function Connections() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const [toast, setToast] = useState(null);
+  const [prioritySaving, setPrioritySaving] = useState(false);
   const showToast = (message, type = 'success') => setToast({ message, type });
+  const prioritizedConnectionIds = useMemo(
+    () => new Set((user?.preferences?.prioritizedConnections || []).map((id) => String(id))),
+    [user?.preferences?.prioritizedConnections],
+  );
+  const toggleConnectionPriority = async (connectionId) => {
+    const nextPriorities = new Set(prioritizedConnectionIds);
+    const id = String(connectionId);
+    const wasPrioritized = nextPriorities.has(id);
+    if (wasPrioritized) nextPriorities.delete(id);
+    else nextPriorities.add(id);
+
+    setPrioritySaving(true);
+    try {
+      const res = await API.put('/auth/preferences', {
+        prioritizedConnections: Array.from(nextPriorities),
+      });
+      updateUser({ preferences: res.data.user.preferences });
+      showToast(wasPrioritized ? 'Priority mark removed.' : 'Connection marked as priority.');
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Could not update the priority mark.', 'error');
+    } finally {
+      setPrioritySaving(false);
+    }
+  };
+  const renderPriorityButton = (connection) => {
+    const isPrioritized = prioritizedConnectionIds.has(String(connection._id));
+    const label = isPrioritized ? 'Remove priority mark' : 'Mark as priority';
+    return (
+      <button
+        type="button"
+        className={`cx-priority-btn ${isPrioritized ? 'is-marked' : ''}`}
+        aria-label={`${label}: ${connection.name}`}
+        aria-pressed={isPrioritized}
+        title={label}
+        disabled={prioritySaving}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggleConnectionPriority(connection._id);
+        }}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m12 2.8 2.86 5.79 6.39.93-4.62 4.5 1.09 6.36L12 17.37l-5.72 3.01 1.09-6.36-4.62-4.5 6.39-.93L12 2.8Z" />
+        </svg>
+      </button>
+    );
+  };
   const hasPermission = (permKey) => {
     if (user?.role === 'admin') return true;
     if (!user?.permissions) return false;
@@ -247,10 +294,15 @@ export default function Connections() {
   }, {}), [connections]);
 
   const visibleConnections = useMemo(() => {
-    if (!tableSearchTerm) return filteredConnections;
-    const matchingConnectionIds = new Set(tableSearchResults.map(result => result.connectionId));
-    return filteredConnections.filter(connection => matchingConnectionIds.has(connection._id));
-  }, [filteredConnections, tableSearchResults, tableSearchTerm]);
+    let matchingConnections = filteredConnections;
+    if (tableSearchTerm) {
+      const matchingConnectionIds = new Set(tableSearchResults.map((result) => result.connectionId));
+      matchingConnections = filteredConnections.filter((connection) => matchingConnectionIds.has(connection._id));
+    }
+    return [...matchingConnections].sort((a, b) => (
+      Number(prioritizedConnectionIds.has(String(b._id))) - Number(prioritizedConnectionIds.has(String(a._id)))
+    ));
+  }, [filteredConnections, tableSearchResults, tableSearchTerm, prioritizedConnectionIds]);
 
   const searchTables = async (event) => {
     event.preventDefault();
@@ -1537,6 +1589,7 @@ export default function Connections() {
                     <div className="cx-row-main">
                       <div className="cx-row-title">
                         <p className="cx-name" title={conn.name}>{conn.name}</p>
+                        {renderPriorityButton(conn)}
                         <span className={`cx-state ${isInactive ? 'is-off' : ''}`}>{isInactive ? 'Inactive' : 'Active'}</span>
                       </div>
                       <p className="cx-row-sub" title={conn.database || 'Any'}>
@@ -1636,8 +1689,9 @@ export default function Connections() {
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <p className="cx-name truncate text-[15px] font-bold">{conn.name}</p>
+                        <p className="cx-name min-w-0 flex-1 truncate text-[15px] font-bold">{conn.name}</p>
                         <span className={`h-2 w-2 shrink-0 rounded-full ${isDisconnected ? 'bg-rose-400' : 'bg-emerald-500 animate-pulse'}`} title={isDisconnected ? 'Disconnected' : 'Connected'} />
+                        {renderPriorityButton(conn)}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <span className="cx-badge is-engine">{meta.label}</span>

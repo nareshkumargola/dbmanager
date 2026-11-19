@@ -111,7 +111,7 @@ function AppRoutes() {
             <h1 className="text-4xl font-bold text-gray-900 mb-2">404</h1>
             <p className="text-gray-500 text-sm mb-6">Page nahi mila!</p>
             <a href="/dashboard" className="text-sm text-gray-900 underline">
-              Dashboard pe wapas jao
+            Back to  Dashboard 
             </a>
           </div>
         } />

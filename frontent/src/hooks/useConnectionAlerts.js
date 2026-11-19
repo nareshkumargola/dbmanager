@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import API from '../api/axios';
 import { socket } from '../api/socket';
+import { useAuth } from '../context/AuthContext';
 
 /**
  * Loads monitoring alerts for the given connections and keeps them live over the socket.
  * Pass an empty array to disable (no requests are made).
  */
 export default function useConnectionAlerts(connections) {
+  const { user } = useAuth();
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -109,8 +111,27 @@ export default function useConnectionAlerts(connections) {
   }, [connections]);
 
   const connectionIds = new Set(connections.map((connection) => connection._id));
+  const notificationPreferences = {
+    enabled: true,
+    connectionDown: true,
+    highResource: true,
+    slowQueries: true,
+    ...(user?.preferences?.notifications || {}),
+  };
   const activeNotifications = notifications.filter(
-    (notification) => connectionIds.has(notification.connection) && !notification.resolved
+    (notification) => {
+      if (!connectionIds.has(notification.connection) || notification.resolved || !notificationPreferences.enabled) {
+        return false;
+      }
+
+      const categoryPreference = {
+        down: 'connectionDown',
+        high_resource: 'highResource',
+        slow_queries: 'slowQueries',
+        slow_query: 'slowQueries',
+      }[notification.type];
+      return !categoryPreference || notificationPreferences[categoryPreference];
+    }
   );
 
   return { activeNotifications, loading, error };

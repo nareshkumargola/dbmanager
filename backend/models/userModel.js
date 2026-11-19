@@ -108,6 +108,16 @@ const userSchema = new mongoose.Schema({
     defaultLanding: { type: String, enum: ['/dashboard', '/connections'], default: '/dashboard' },
     sidebarOpenByDefault: { type: Boolean, default: false },
     reduceMotion: { type: Boolean, default: false },
+    prioritizedConnections: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Connection' }],
+      default: [],
+    },
+    notifications: {
+      enabled: { type: Boolean, default: true },
+      connectionDown: { type: Boolean, default: true },
+      highResource: { type: Boolean, default: true },
+      slowQueries: { type: Boolean, default: true },
+    },
     // Text size across the whole app
     fontSize: { type: String, enum: ['small', 'default', 'large', 'xlarge'], default: 'default' },
   },

@@ -12,3 +12,6 @@ import './pages/Connections.css';
 import './components/AuditLogsPanel.css';
 import './pages/LegalPolicies.css';
 import './pages/QueryEditor.css';
+import './pages/SystemStatus.css';
+import './pages/HelpDocs.css';
+import './pages/ConnectionMonitor.css';

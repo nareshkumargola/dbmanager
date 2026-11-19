@@ -292,7 +292,7 @@ exports.runMysqlQuery = async (req, res) => {
     }
 
     // Slow query check karo — 100ms se zyada?
-    await saveSlowQuery(connectionId, req.user.id, query, executionTime, rowsAffected);
+    await saveSlowQuery(connectionId, req.user.id, query, executionTime, rowsAffected, req.app.get('io'));
 
     res.status(200).json({ success: true, results });
   } catch (err) {
@@ -574,7 +574,7 @@ exports.runPostgresQuery = async (req, res) => {
     }
     
     // Slow query check karo — 100ms se zyada?
-    await saveSlowQuery(connectionId, req.user.id, query, executionTime, rowsAffected);
+    await saveSlowQuery(connectionId, req.user.id, query, executionTime, rowsAffected, req.app.get('io'));
     
     res.status(200).json({ success: true, results });
   } catch (err) {

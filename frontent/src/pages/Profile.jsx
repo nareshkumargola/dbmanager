@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import API from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -29,8 +29,6 @@ const SECTIONS = [
   { id: 'security', label: 'Security', color: '#e11d48', description: 'Your password and session.', icon: <><rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 018 0v3" /></> },
   { id: 'settings', label: 'Settings', color: '#d97706', description: 'How the app looks and opens for you.', icon: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></> },
 ];
-const SECTION_IDS = SECTIONS.map((section) => section.id);
-
 const Icon = ({ children, className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {children}
@@ -75,29 +73,20 @@ export default function Profile() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
 
-  // All sections live on one page; ?tab= (used by the navbar's Settings link) scrolls to one
-  const requestedSection = SECTION_IDS.includes(searchParams.get('tab')) ? searchParams.get('tab') : 'overview';
-  const [activeSection, setActiveSection] = useState(requestedSection);
-  // After a jump, keep that section highlighted until the person scrolls themselves.
-  // A short last section can't reach the top of the screen, so position alone would mislabel it.
-  const pinnedSection = useRef(null);
-
-  const scrollToSection = useCallback((id) => {
-    pinnedSection.current = id;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      || document.documentElement.classList.contains('reduce-motion');
-    const behavior = reduceMotion ? 'auto' : 'smooth';
-    if (id === SECTION_IDS[0]) {
-      window.scrollTo({ top: 0, behavior });
-      return;
-    }
-    document.getElementById(`pf-section-${id}`)?.scrollIntoView({ behavior, block: 'start' });
-  }, []);
-
+  const requestedSection = ['settings', 'security'].includes(searchParams.get('tab')) ? 'settings' : 'profile';
   const goToSection = (id) => {
-    setActiveSection(id);
-    scrollToSection(id);
-    setSearchParams(id === 'overview' ? {} : { tab: id }, { replace: true });
+    const tab = ['settings', 'security'].includes(id) ? 'settings' : 'profile';
+    setSearchParams(tab === 'profile' ? {} : { tab }, { replace: true });
+    if (id === 'edit') {
+      requestAnimationFrame(() => {
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          || document.documentElement.classList.contains('reduce-motion');
+        document.getElementById('pf-section-edit')?.scrollIntoView({
+          behavior: reduceMotion ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      });
+    }
   };
 
   const [profile, setProfile] = useState(null);
@@ -227,6 +216,14 @@ export default function Profile() {
     fontSize: 'default',
     ...(user?.preferences || {}),
     ...(profile?.preferences || {}),
+    notifications: {
+      enabled: true,
+      connectionDown: true,
+      highResource: true,
+      slowQueries: true,
+      ...(user?.preferences?.notifications || {}),
+      ...(profile?.preferences?.notifications || {}),
+    },
   };
   const [savingPreference, setSavingPreference] = useState(null);
 
@@ -268,40 +265,6 @@ export default function Profile() {
       setToast({ message: 'Could not copy the Account ID', type: 'error' });
     }
   };
-
-  // Follow a ?tab= link, including one clicked in the navbar while already on this page
-  useEffect(() => {
-    if (loading) return undefined;
-    const frame = requestAnimationFrame(() => {
-      setActiveSection(requestedSection);
-      scrollToSection(requestedSection);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [loading, requestedSection, scrollToSection]);
-
-  // Highlight the section being read
-  useEffect(() => {
-    if (loading) return undefined;
-    const update = () => {
-      if (pinnedSection.current) return;
-      let current = SECTION_IDS[0];
-      SECTION_IDS.forEach((id) => {
-        const element = document.getElementById(`pf-section-${id}`);
-        if (element && element.getBoundingClientRect().top <= 140) current = id;
-      });
-      setActiveSection(current);
-    };
-    const release = () => {
-      pinnedSection.current = null;
-    };
-    const userScrollEvents = ['wheel', 'touchmove', 'keydown'];
-    window.addEventListener('scroll', update, { passive: true });
-    userScrollEvents.forEach((name) => window.addEventListener(name, release, { passive: true }));
-    return () => {
-      window.removeEventListener('scroll', update);
-      userScrollEvents.forEach((name) => window.removeEventListener(name, release));
-    };
-  }, [loading]);
 
   if (loading) {
     return (
@@ -359,7 +322,6 @@ export default function Profile() {
 
       <div className="pf-layout">
         <aside className="pf-side">
-          {/* Identity */}
           <div className="pf-card pf-identity">
             <div className="pf-identity-banner" aria-hidden="true" />
             <div className="pf-identity-body">
@@ -408,26 +370,11 @@ export default function Profile() {
               </button>
             </div>
           </div>
-
-          {/* Jump to a section */}
-          <nav className="pf-card pf-section-nav" aria-label="Profile sections">
-            {SECTIONS.map((section) => (
-              <button
-                key={section.id}
-                type="button"
-                onClick={() => goToSection(section.id)}
-                aria-current={activeSection === section.id ? 'true' : undefined}
-                className={activeSection === section.id ? 'is-active' : ''}
-                style={{ '--tone': section.color }}
-              >
-                <span className="pf-section-nav-icon"><Icon>{section.icon}</Icon></span>
-                {section.label}
-              </button>
-            ))}
-          </nav>
         </aside>
 
         <main className="pf-sections">
+          {requestedSection === 'profile' && (
+            <>
           <section id="pf-section-overview" className="pf-section">
             {sectionHeading('overview')}
           <div className="space-y-5">
@@ -579,7 +526,11 @@ export default function Profile() {
             </div>
           </form>
           </section>
+            </>
+          )}
 
+          {requestedSection === 'settings' && (
+            <>
           <section id="pf-section-security" className="pf-section">
             {sectionHeading('security')}
             <div className="mb-5"><MfaSettings /></div>
@@ -765,8 +716,55 @@ export default function Profile() {
                 />
               </div>
             </div>
+
+            <div className="pf-card p-5 sm:p-6">
+              <h3 className="pf-card-title">In-app notifications</h3>
+              <p className="pf-card-sub">Choose which connection alerts appear in the navbar bell. Email and webhook alerts are configured per connection.</p>
+
+              <div className="mt-4 pf-setting-row">
+                <div>
+                  <p className="text-[13px] font-semibold">Enable notifications</p>
+                  <p className="text-[12px] text-slate-500">Turn all navbar notifications on or off.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={preferences.notifications.enabled}
+                  aria-label="Enable in-app notifications"
+                  disabled={savingPreference === 'notifications'}
+                  onClick={() => savePreference('notifications', { enabled: !preferences.notifications.enabled })}
+                  className={`pf-switch ${preferences.notifications.enabled ? 'is-on' : ''}`}
+                />
+              </div>
+
+              {[
+                { key: 'connectionDown', label: 'Connection unavailable', description: 'Database down alerts.' },
+                { key: 'highResource', label: 'High resource usage', description: 'Connection utilization threshold alerts.' },
+                { key: 'slowQueries', label: 'Slow queries', description: 'Queries that exceed the connection slow-query threshold.' },
+              ].map((notification) => (
+                <div key={notification.key} className="mt-4 pf-setting-row">
+                  <div>
+                    <p className="text-[13px] font-semibold">{notification.label}</p>
+                    <p className="text-[12px] text-slate-500">{notification.description}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={preferences.notifications[notification.key]}
+                    aria-label={notification.label}
+                    disabled={savingPreference === 'notifications' || !preferences.notifications.enabled}
+                    onClick={() => savePreference('notifications', {
+                      [notification.key]: !preferences.notifications[notification.key],
+                    })}
+                    className={`pf-switch ${preferences.notifications[notification.key] ? 'is-on' : ''}`}
+                  />
+                </div>
+              ))}
+            </div>
           </div>
           </section>
+            </>
+          )}
         </main>
       </div>
     </div>

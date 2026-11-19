@@ -1,273 +1,438 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import API from '../api/axios';
+import { socket } from '../api/socket';
 import Navbar from '../components/Navbar';
+import EngineIcon from '../components/EngineIcon';
 import AlertSettingsTab from '../components/AlertSettingsTab';
 import AlertLogsList from '../components/AlertLogsList';
-import { socket } from '../api/socket';
 import { useAuth } from '../context/AuthContext';
-import {
-  AreaChart, Area, BarChart, Bar,
-  XAxis, YAxis, CartesianGrid,
-  Tooltip, ResponsiveContainer, Legend
-} from 'recharts';
+import { downloadCsv, escapeHtml } from '../utils/adminHelpers';
+
+// Live health of one connection: metrics from GET /monitor/:id, history from /monitor/:id/history
+// (snapshots the background monitor saves every minute), biggest tables from /monitor/:id/tables.
+
+const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'MongoDB', oracle: 'Oracle' };
+
+// One control for the time window. Hours come from saved snapshots; days use hourly averages.
+const VIEWS = [
+  { id: 'live', label: 'Live', range: 'current', hours: 'live' },
+  { id: '1h', label: '1 hour', range: 'current', hours: 1 },
+  { id: '3h', label: '3 hours', range: 'current', hours: 3 },
+  { id: '5h', label: '5 hours', range: 'current', hours: 5 },
+  { id: '1day', label: '1 day', range: '1day' },
+  { id: '3day', label: '3 days', range: '3day' },
+  { id: '5day', label: '5 days', range: '5day' },
+  { id: 'custom', label: 'Custom', range: 'custom' },
+];
+const REFRESH_OPTIONS = [[0, 'Off'], [5, 'Every 5 s'], [15, 'Every 15 s'], [30, 'Every 30 s'], [60, 'Every minute']];
+const LIVE_POINTS = 30;
+
+const isNum = (value) => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+const toMB = (bytes) => (isNum(bytes) ? Number(bytes) / 1024 / 1024 : null);
+const fmtSize = (mb) => {
+  if (!isNum(mb)) return null;
+  const n = Number(mb);
+  if (n >= 1024 * 1024) return [(n / 1024 / 1024).toFixed(2), 'TB'];
+  if (n >= 1024) return [(n / 1024).toFixed(2), 'GB'];
+  return [n.toFixed(2), 'MB'];
+};
+const fmtSizeText = (mb) => {
+  const parts = fmtSize(mb);
+  return parts ? `${parts[0]} ${parts[1]}` : null;
+};
+const fmtUptime = (seconds) => {
+  if (!isNum(seconds)) return null;
+  const s = Number(seconds);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`;
+};
+const fmtNum = (value) => (isNum(value) ? Number(value).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : null);
+const timeLabel = (date, withDate) => (withDate
+  ? `${date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}, ${date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}`
+  : date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }));
+
+// One history point with the fields the charts and table use
+const point = (raw, time) => ({
+  time,
+  activeConnections: isNum(raw.activeConnections) ? Number(raw.activeConnections) : null,
+  queriesPerSecond: isNum(raw.queriesPerSecond) ? Number(raw.queriesPerSecond) : null,
+  slowQueries: isNum(raw.slowQueries) ? Number(raw.slowQueries) : null,
+  sizeMB: isNum(raw.sizeMB) ? Number(raw.sizeMB) : null,
+  totalTables: isNum(raw.totalTables) ? Number(raw.totalTables) : (isNum(raw.totalCollections) ? Number(raw.totalCollections) : null),
+  sentMB: toMB(raw.bytesSent),
+  receivedMB: toMB(raw.bytesReceived),
+});
+
+const Icon = ({ children, className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+);
+
+function Spark({ data, dataKey, color }) {
+  const values = data.filter((p) => isNum(p[dataKey]));
+  if (values.length < 2) return <div className="cm-kpi-spark" />;
+  return (
+    <div className="cm-kpi-spark">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={values} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+          <defs>
+            <linearGradient id={`cm-spark-${dataKey}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity={0.3} />
+              <stop offset="100%" stopColor={color} stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <Area type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} fill={`url(#cm-spark-${dataKey})`} dot={false} isAnimationActive={false} />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function Kpi({ label, color, icon, value, unit, note, data, dataKey, percent }) {
+  return (
+    <div className="cm-kpi" style={{ '--c': color }}>
+      <div className="cm-kpi-top">
+        <span className="cm-kpi-label">{label}</span>
+        <span className="cm-kpi-icon"><Icon>{icon}</Icon></span>
+      </div>
+      {value === null || value === undefined
+        ? <p className="cm-kpi-value is-na">Not reported</p>
+        : <p className="cm-kpi-value">{value}{unit && <small>{unit}</small>}</p>}
+      {isNum(percent) && <div className="cm-meter" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} /></div>}
+      <p className="cm-kpi-note">{note}</p>
+      {dataKey && <Spark data={data} dataKey={dataKey} color={color} />}
+    </div>
+  );
+}
+
+// Short axis numbers (units are in the chart title), e.g. 1.2k
+const axisNumber = (v) => {
+  const n = Number(v);
+  if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
+  return Number.isInteger(n) ? String(n) : n.toFixed(n < 1 ? 2 : 1);
+};
+
+function ChartCard({ title, data, series, format, empty }) {
+  const usable = data.filter((p) => series.some((s) => isNum(p[s.key])));
+  const last = usable[usable.length - 1];
+  return (
+    <div className="cm-chart">
+      <div className="cm-chart-head">
+        <span className="cm-chart-title">
+          {series.map((s) => <i key={s.key} className="cm-chart-key" style={{ background: s.color }} title={s.name} />)}
+          {title}
+        </span>
+        {last && <span className="cm-chart-last">{series.map((s) => (isNum(last[s.key]) ? format(last[s.key]) : '—')).join(' / ')}</span>}
+      </div>
+      <div className="cm-chart-body">
+        {usable.length < 2 ? (
+          <p className="cm-empty">{empty}</p>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={usable} margin={{ top: 6, right: 6, bottom: 0, left: -12 }}>
+              <defs>
+                {series.map((s) => (
+                  <linearGradient key={s.key} id={`cm-fill-${s.key}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={s.color} stopOpacity={0.28} />
+                    <stop offset="100%" stopColor={s.color} stopOpacity={0} />
+                  </linearGradient>
+                ))}
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.25)" />
+              <XAxis dataKey="time" tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} minTickGap={28} />
+              <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} width={44} tickFormatter={axisNumber} />
+              <Tooltip
+                content={({ active, payload, label }) => (active && payload?.length ? (
+                  <div className="cm-tooltip">
+                    <b>{label}</b>
+                    {payload.map((item) => <div key={item.dataKey}>{item.name}: {format(item.value)}</div>)}
+                  </div>
+                ) : null)}
+              />
+              {series.map((s) => (
+                <Area key={s.key} type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2} fill={`url(#cm-fill-${s.key})`} isAnimationActive={false} connectNulls />
+              ))}
+            </AreaChart>
+          </ResponsiveContainer>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function ConnectionMonitor() {
-  const navigate = useNavigate();
   const { user } = useAuth();
   const { id } = useParams();
   const [searchParams] = useSearchParams();
-
-  const [connectionName, setConnectionName] = useState('');
-  const [dbType, setDbType] = useState('');
-  const [connectionHost, setConnectionHost] = useState('localhost');
-  const [connectionPort, setConnectionPort] = useState('5432');
-  const [loadingConn, setLoadingConn] = useState(true);
-
-  // Monitoring States
-  const [monitorData, setMonitorData] = useState(null);
-  const [monitorLoading, setMonitorLoading] = useState(false);
-  const [monitorHistory, setMonitorHistory] = useState([]);
-  const [rawSnapshots, setRawSnapshots] = useState([]);
-  const [tableDetails, setTableDetails] = useState([]);
-  const [autoRefresh, setAutoRefresh] = useState(false);
-  const [range, setRange] = useState('current');
-  const [currentHourFilter, setCurrentHourFilter] = useState('live');
-  const [liveHistory, setLiveHistory] = useState([]);
-  const [writeHistory, setWriteHistory] = useState([]);
-  const [customStartDate, setCustomStartDate] = useState('');
-  const [customEndDate, setCustomEndDate] = useState('');
-  const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') === 'alerts' ? 'alerts' : 'metrics');
-  const [activeToast, setActiveToast] = useState(null);
   const canManageMonitoring = user?.role === 'admin' || user?.permissions?.monitor === true;
 
-  // Fetch connection info first
+  const [conn, setConn] = useState(null);
+  const [connError, setConnError] = useState('');
+  const [metrics, setMetrics] = useState(null);
+  const [metricsError, setMetricsError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [answeredMs, setAnsweredMs] = useState(null);
+  const [hourly, setHourly] = useState([]);
+  const [snapshots, setSnapshots] = useState([]);
+  const [liveTicks, setLiveTicks] = useState([]);
+  const [tables, setTables] = useState([]);
+  const [openAlerts, setOpenAlerts] = useState(0);
+  const [viewId, setViewId] = useState('live');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
+  const [refreshEvery, setRefreshEvery] = useState(5);
+  const [activeTab, setActiveTab] = useState(() => (searchParams.get('tab') === 'alerts' ? 'alerts' : 'overview'));
+  const [toast, setToast] = useState(null);
+  const latestRequest = useRef(0);
+
+  const view = VIEWS.find((v) => v.id === viewId) || VIEWS[0];
+  const engine = conn?.type || metrics?.type || '';
+  const engineLabel = ENGINE_LABELS[engine] || engine || 'Database';
+  const customReady = view.range !== 'custom' || (customStart && customEnd && customStart <= customEnd);
+
+  // Connection details (name, host, alert settings)
   useEffect(() => {
-    const fetchConnectionInfo = async () => {
-      try {
-        setLoadingConn(true);
-        const res = await API.get('/connections');
-        const conn = res.data.connections.find(c => c._id === id);
-        if (conn) {
-          setConnectionName(conn.name);
-          setDbType(conn.type);
-          setConnectionHost(conn.host || 'localhost');
-          setConnectionPort(conn.port || (conn.type === 'postgresql' ? 5432 : 3306));
-        } else {
-          setError('Connection details not found.');
-        }
-      } catch (err) {
-        console.error('Error fetching connection info:', err);
-        setError('Failed to load connection details.');
-      } finally {
-        setLoadingConn(false);
-      }
-    };
-    fetchConnectionInfo();
+    let cancelled = false;
+    API.get('/connections')
+      .then((res) => {
+        if (cancelled) return;
+        const found = (res.data.connections || []).find((c) => c._id === id);
+        if (found) setConn(found);
+        else setConnError('This connection was not found, or it is not shared with you.');
+      })
+      .catch(() => { if (!cancelled) setConnError('Could not load the connection details.'); });
+    return () => { cancelled = true; };
   }, [id]);
 
-  // Fetch monitoring data
-  const fetchMonitoring = async () => {
-    setMonitorLoading(true);
+  const loadAlerts = useCallback(() => {
+    API.get(`/monitor/${id}/alerts`)
+      .then((res) => setOpenAlerts((res.data.alerts || []).filter((alert) => !alert.resolved).length))
+      .catch(() => {});
+  }, [id]);
+
+  const load = useCallback(async () => {
+    if (!customReady) return;
+    latestRequest.current += 1;
+    const requestId = latestRequest.current;
+    setLoading(true);
+    const started = performance.now();
+    const rangeQuery = new URLSearchParams({ range: view.range });
+    if (view.range === 'custom') { rangeQuery.set('startDate', customStart); rangeQuery.set('endDate', customEnd); }
     try {
-      const rangeParams = `range=${range}` + (range === 'custom' ? `&startDate=${customStartDate}&endDate=${customEndDate}` : '');
-      const [res, histRes] = await Promise.all([
+      const [now, history] = await Promise.all([
         API.get(`/monitor/${id}`),
-        API.get(`/monitor/${id}/history?${rangeParams}`),
+        API.get(`/monitor/${id}/history?${rangeQuery}`).catch(() => null),
       ]);
-      const newData = res.data.data;
-      setMonitorData(newData);
-
-      // Fetch binlog history for write activity metrics in a safe, non-blocking block
-      let auditLogs = [];
-      try {
-        const filterVal = range === 'current' ? 'ALL' : range;
-        const binlogParams = `timeFilter=${filterVal}` + (range === 'custom' ? `&startDate=${customStartDate}&endDate=${customEndDate}` : '');
-        const binlogRes = await API.get(`/connections/${id}/binlog/history?${binlogParams}`);
-        auditLogs = binlogRes.data.history || [];
-      } catch (e) {
-        console.warn('Binlog history not available:', e.message);
-      }
-
-      // Group write logs by time interval
-      const getWriteGraphData = (logs) => {
-        const groups = {};
-        const sorted = [...logs].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-        sorted.forEach(event => {
-          const date = new Date(event.timestamp);
-          let key = '';
-          if (range === '1day' || range === '2day' || range === '3day' || range === '4day' || range === '5day') {
-            key = date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) + ', ' + date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
-          } else if (range === 'custom') {
-            const diffMs = customEndDate && customStartDate ? new Date(customEndDate) - new Date(customStartDate) : 0;
-            if (diffMs > 3 * 24 * 60 * 60 * 1000) {
-              key = date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-            } else {
-              key = date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) + ', ' + date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
-            }
-          } else {
-            key = date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
-          }
-          if (!groups[key]) {
-            groups[key] = { name: key, INSERT: 0, UPDATE: 0, DELETE: 0, DDL: 0 };
-          }
-          const type = event.eventType;
-          if (groups[key][type] !== undefined) {
-            groups[key][type] += 1;
-          }
-        });
-        return Object.values(groups);
-      };
-      setWriteHistory(getWriteGraphData(auditLogs));
-
-      // Store hourly data if available
-      if (histRes.data.hourly && histRes.data.hourly.length > 0) {
-        setMonitorHistory(histRes.data.hourly);
-      }
-      if (histRes.data.snapshots && histRes.data.snapshots.length > 0) {
-        setRawSnapshots(histRes.data.snapshots);
-      }
-
-      // Record live real-time ticks
-      setLiveHistory(prev => {
-        const time = new Date().toLocaleTimeString('en-IN', {
-          hour: '2-digit', minute: '2-digit', second: '2-digit'
-        });
-        const newPoint = {
-          hour: time,
-          activeConnections: newData.activeConnections ?? null,
-          queriesPerSecond: newData.queriesPerSecond ?? null,
-          slowQueries: newData.slowQueries ?? null,
-          sizeMB: newData.sizeMB ?? 0,
-          bytesSent: newData.bytesSent ?? null,
-          bytesReceived: newData.bytesReceived ?? null,
-          totalTables: newData.totalTables ?? 0,
-        };
-        const updated = [...prev, newPoint];
-        return updated.slice(-15); // Keep last 15 ticks for real-time tracking
-      });
-
-      // Fetch table details separately (non-blocking)
-      try {
-        const tableRes = await API.get(`/monitor/${id}/tables`);
-        if (tableRes.data.tables) {
-          setTableDetails(tableRes.data.tables);
-        }
-      } catch (e) {
-        console.log('Table details not available for whole connection');
-      }
+      if (requestId !== latestRequest.current) return;
+      const data = now.data.data;
+      setAnsweredMs(Math.round(performance.now() - started));
+      setMetrics(data);
+      setMetricsError('');
+      const at = new Date();
+      setLastUpdated(at);
+      setLiveTicks((ticks) => [...ticks, point(data, at.toLocaleTimeString('en-IN', { hour12: false }))].slice(-LIVE_POINTS));
+      setHourly(history?.data?.hourly || []);
+      setSnapshots(history?.data?.snapshots || []);
     } catch (err) {
-      console.error('Monitor error:', err);
-      setError('Failed to load monitoring metrics.');
+      if (requestId !== latestRequest.current) return;
+      setMetricsError(err.response?.data?.message === 'Monitoring error'
+        ? `The ${ENGINE_LABELS[engine] || 'database'} server did not answer: ${err.response?.data?.error || 'unknown error'}`
+        : (err.response?.data?.message || 'Could not load the monitoring data.'));
     } finally {
-      setMonitorLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
-  };
+    API.get(`/monitor/${id}/tables?limit=10`).then((res) => { if (requestId === latestRequest.current) setTables(res.data.tables || []); }).catch(() => {});
+    loadAlerts();
+  }, [id, view.range, customStart, customEnd, customReady, engine, loadAlerts]);
 
-  // Trigger metrics fetch
+  // Load when the page opens and whenever the time window changes
   useEffect(() => {
-    if (dbType) {
-      fetchMonitoring();
-    }
-  }, [id, dbType, range, customStartDate, customEndDate]);
+    const timer = setTimeout(load, 0);
+    return () => clearTimeout(timer);
+  }, [load]);
 
-  // Auto-refresh interval
+  // Auto-refresh while the tab is visible
+  const loadRef = useRef(load);
+  useEffect(() => { loadRef.current = load; }, [load]);
   useEffect(() => {
-    let interval;
-    if (autoRefresh) {
-      interval = setInterval(() => {
-        fetchMonitoring();
-      }, 5000);
-    }
-    return () => clearInterval(interval);
-  }, [autoRefresh, id]);
+    if (!refreshEvery) return undefined;
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') loadRef.current(); }, refreshEvery * 1000);
+    return () => clearInterval(timer);
+  }, [refreshEvery]);
 
-  // Real-time socket alerts listener
+  // New alerts for this connection pop up and update the count
   useEffect(() => {
     socket.connect();
-    
-    const handleNewAlertGlobal = (alert) => {
-      if (alert.connection === id) {
-        setActiveToast(alert);
-        // Clear toast after 6 seconds
-        setTimeout(() => {
-          setActiveToast(null);
-        }, 6000);
-      }
+    let hideTimer;
+    const onAlert = (alert) => {
+      if (alert.connection !== id) return;
+      setToast(alert);
+      loadAlerts();
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => setToast(null), 8000);
     };
-
-    socket.on('new-alert', handleNewAlertGlobal);
+    socket.on('new-alert', onAlert);
+    socket.on('alert-resolved', loadAlerts);
     return () => {
-      socket.off('new-alert', handleNewAlertGlobal);
+      clearTimeout(hideTimer);
+      socket.off('new-alert', onAlert);
+      socket.off('alert-resolved', loadAlerts);
     };
-  }, [id]);
+  }, [id, loadAlerts]);
 
-  const displayedHistory = range === 'current'
-    ? (currentHourFilter === 'live'
-      ? (liveHistory.length > 0
-        ? liveHistory
-        : (rawSnapshots.length > 0
-          ? rawSnapshots.filter(s => new Date(s.createdAt) >= new Date(Date.now() - 30 * 60 * 1000)).map(s => ({
-              ...s,
-              hour: new Date(s.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-            }))
-          : monitorHistory.slice(-5)
-        )
-      )
-      : (rawSnapshots.length > 0
-        ? rawSnapshots.filter(s => new Date(s.createdAt) >= new Date(Date.now() - currentHourFilter * 60 * 60 * 1000)).map(s => ({
-            ...s,
-            hour: new Date(s.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })
-          }))
-        : monitorHistory.slice(-currentHourFilter)
-      )
-    )
-    : monitorHistory;
-  const hasMetric = (metric) => monitorData?.[metric] !== null && monitorData?.[metric] !== undefined;
-
-  const downloadMonitoringPDF = async () => {
-    if (!monitorData) {
-      alert('Please load data first');
-      return;
+  // The points for the charts and the table, for the chosen window
+  const history = useMemo(() => {
+    if (view.id === 'live') return liveTicks;
+    if (view.range === 'current') {
+      const since = (lastUpdated?.getTime() || 0) - view.hours * 60 * 60 * 1000;
+      return snapshots
+        .filter((s) => new Date(s.createdAt).getTime() >= since)
+        .map((s) => point(s, timeLabel(new Date(s.createdAt), false)));
     }
+    return hourly.map((h) => point(h, h.hour));
+  }, [view, liveTicks, snapshots, hourly, lastUpdated]);
 
-    let historyTableHTML = '';
-    if (displayedHistory && displayedHistory.length > 0) {
-      historyTableHTML = `
-        <h2 style="border-bottom: 2px solid #333; padding-bottom: 8px; margin-top: 30px; font-size: 14px;">📊 Historical Breakdown (${range === 'current' ? `Live - Last ${currentHourFilter} Hours` : range})</h2>
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 10px;">
-          <thead>
-            <tr style="background: #f1f5f9;">
-              <th style="border: 1px solid #ddd; padding: 6px; text-align: left;">Time / Date</th>
-              <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Connections</th>
-              <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Queries / Sec</th>
-              <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Slow Queries</th>
-              <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Tables / Collections</th>
-              <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Size (MB)</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${displayedHistory.map((hour, idx) => `
-              <tr style="background: ${idx % 2 === 0 ? '#ffffff' : '#f9f9f9'};">
-                <td style="border: 1px solid #ddd; padding: 6px; font-weight: 500;">${hour.hour}</td>
-                <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${hasMetric('activeConnections') ? hour.activeConnections ?? 0 : 'N/A'}</td>
-                <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${hasMetric('queriesPerSecond') ? hour.queriesPerSecond ?? 0 : 'N/A'}</td>
-                <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${hasMetric('slowQueries') ? hour.slowQueries ?? 0 : 'N/A'}</td>
-                <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${hour.totalTables || hour.totalCollections || 0}</td>
-                <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${hour.sizeMB || 0}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      `;
+  const usagePercent = isNum(metrics?.activeConnections) && isNum(metrics?.maxConnections) && Number(metrics.maxConnections) > 0
+    ? Math.round((Number(metrics.activeConnections) / Number(metrics.maxConnections)) * 100)
+    : null;
+  const usageLimit = conn?.alertThreshold || 90;
+  const slowLimit = conn?.slowQueryThreshold || 100;
+  const sizeScope = engine === 'oracle' ? 'Current schema' : engine === 'mysql' ? 'All databases on the server' : `Database ${conn?.database || ''}`.trim();
+  const qpsNote = 'Average since the server started';
+  // Engines that report no slow-query number get no slow-query chart either
+  const slowMeasured = !metrics || isNum(metrics.slowQueries);
+  const slowNote = engine === 'mysql'
+    ? 'Total since the server started'
+    : engine === 'postgresql' ? 'Running longer than 1 second now' : engine === 'mongodb' ? 'Not measured for MongoDB' : 'Current';
+
+  // Health checks, from what was just measured
+  const checks = [];
+  if (metricsError) {
+    checks.push({ tone: 'down', title: 'Server not answering', text: metricsError });
+  } else if (metrics) {
+    checks.push({ tone: answeredMs > 3000 ? 'warn' : 'ok', title: 'Server reachable', text: `Answered in ${answeredMs} ms` });
+    if (usagePercent !== null) {
+      checks.push({
+        tone: usagePercent >= usageLimit ? 'down' : usagePercent >= usageLimit * 0.8 ? 'warn' : 'ok',
+        title: 'Connection usage',
+        text: `${usagePercent}% of ${fmtNum(metrics.maxConnections)} allowed connections in use (alert at ${usageLimit}%)`,
+      });
     }
+    if (isNum(metrics.cacheHitRate)) {
+      const rate = Number(metrics.cacheHitRate);
+      checks.push({
+        tone: rate >= 95 ? 'ok' : rate >= 90 ? 'warn' : 'down',
+        title: 'Cache hit rate',
+        text: `${rate}% of reads served from memory${rate < 95 ? ' (aim for 95% or more)' : ''}`,
+      });
+    }
+    if (isNum(metrics.slowQueries)) {
+      const slow = Number(metrics.slowQueries);
+      checks.push({
+        tone: slow > 0 ? 'warn' : 'ok',
+        title: 'Slow queries',
+        text: engine === 'mysql' ? `${fmtNum(slow)} slow queries since the server started` : `${fmtNum(slow)} running longer than 1 second right now`,
+      });
+    }
+  }
+  if (openAlerts > 0) {
+    checks.push({ tone: 'down', title: 'Open alerts', text: `${openAlerts} ${openAlerts === 1 ? 'alert needs' : 'alerts need'} attention`, action: { label: 'See alerts', run: () => setActiveTab('alerts') } });
+  } else if (conn && !conn.alertsEnabled) {
+    checks.push({
+      tone: 'warn',
+      title: 'Alerts are off',
+      text: 'You will not be told if this database goes down or slows down.',
+      action: canManageMonitoring ? { label: 'Turn on alerts', run: () => setActiveTab('settings') } : null,
+    });
+  }
 
-    const element = document.createElement('div');
-    element.style.padding = '24px';
-    element.style.fontFamily = 'Arial, sans-serif';
-    element.style.fontSize = '12px';
-    element.innerHTML = `
+  const passing = checks.filter((check) => check.tone === 'ok').length;
+  const headStats = [
+    { label: 'Response time', value: metrics && !metricsError && isNum(answeredMs) ? `${answeredMs} ms` : null, tone: metrics && !metricsError ? (answeredMs > 3000 ? 'warn' : 'ok') : '' },
+    { label: 'Server uptime', value: fmtUptime(metrics?.uptime) },
+    { label: 'Network sent', value: fmtSizeText(toMB(metrics?.bytesSent)) },
+    { label: 'Network received', value: fmtSizeText(toMB(metrics?.bytesReceived)) },
+    { label: 'Slow query alert at', value: `${slowLimit} ms` },
+    { label: 'Open alerts', value: String(openAlerts), tone: openAlerts > 0 ? 'down' : 'ok' },
+  ];
+
+  const status = metricsError ? { tone: 'down', label: 'Not reachable' } : metrics ? { tone: 'ok', label: 'Online' } : { tone: 'idle', label: 'Checking...' };
+  const tableMax = Math.max(...tables.map((t) => Number(t.sizeMB) || 0), 0);
+  const topTables = [...tables].sort((a, b) => (Number(b.sizeMB) || 0) - (Number(a.sizeMB) || 0) || (b.rows || 0) - (a.rows || 0)).slice(0, 8);
+  const host = conn?.host ? `${conn.host}${conn.port ? `:${conn.port}` : ''}` : '';
+  const windowLabel = view.id === 'custom' ? `${customStart || '…'} to ${customEnd || '…'}` : view.label;
+  const historyEmpty = view.id === 'live'
+    ? 'Live points appear with each refresh. Turn on auto-refresh to build the feed.'
+    : 'No saved history for this window yet. The background monitor saves a point every minute.';
+
+  const exportCsv = () => {
+    downloadCsv(
+      `monitoring_${(conn?.name || 'connection').replace(/[^\w-]+/g, '_')}_${view.id}.csv`,
+      ['Time', 'Active connections', 'Queries / sec', 'Slow queries', 'Size (MB)', engine === 'mongodb' ? 'Collections' : 'Tables', 'Sent (MB)', 'Received (MB)'],
+      history.map((p) => [p.time, p.activeConnections ?? '', p.queriesPerSecond ?? '', p.slowQueries ?? '', p.sizeMB ?? '', p.totalTables ?? '', p.sentMB?.toFixed(2) ?? '', p.receivedMB?.toFixed(2) ?? '']),
+    );
+  };
+
+  // PDF report in the original layout: logo header, connection box, metrics table, history, logo footer
+  const exportPdf = async () => {
+    if (!metrics) return;
+    const icon = { mysql: '🐬', postgresql: '🐘', mongodb: '🍃' }[engine] || '🗄️';
+    const engineName = escapeHtml(engineLabel.toUpperCase());
+    const generated = escapeHtml(new Date().toLocaleString('en-IN'));
+    const na = (value) => (value === null || value === undefined || value === '' ? 'N/A' : escapeHtml(value));
+    const cell = 'border: 1px solid #ddd; padding: 8px;';
+    const metricRows = [
+      ['Active Connections', isNum(metrics.activeConnections) ? `${fmtNum(metrics.activeConnections)} / ${fmtNum(metrics.maxConnections) ?? 'N/A'}` : null],
+      ['Connection Usage %', usagePercent !== null ? `${usagePercent}%` : null],
+      ['Queries / Ops Per Second', fmtNum(metrics.queriesPerSecond)],
+      ['Slow Queries', isNum(metrics.slowQueries) ? `${fmtNum(metrics.slowQueries)} (${slowNote.toLowerCase()})` : null],
+      [`Database Size (${sizeScope})`, fmtSizeText(metrics.sizeMB)],
+      [`Total ${engine === 'mongodb' ? 'Collections' : 'Tables'}`, fmtNum(metrics.totalTables ?? metrics.totalCollections)],
+      ['Server Uptime', fmtUptime(metrics.uptime)],
+      ['Network Traffic Sent', fmtSizeText(toMB(metrics.bytesSent))],
+      ['Network Traffic Received', fmtSizeText(toMB(metrics.bytesReceived))],
+      ['Cache / Buffer Pool Hit Rate', isNum(metrics.cacheHitRate) ? `${metrics.cacheHitRate}%` : null],
+      ['Response Time', isNum(answeredMs) ? `${answeredMs} ms` : null],
+      ['Open Alerts', String(openAlerts)],
+    ].map(([label, value], i) => `
+        <tr style="background: ${i % 2 === 0 ? '#f9f9f9' : '#ffffff'};">
+          <td style="${cell}"><strong>${escapeHtml(label)}</strong></td>
+          <td style="${cell}">${na(value)}</td>
+        </tr>`).join('');
+
+    const historyTableHTML = history.length ? `
+      <h2 style="border-bottom: 2px solid #333; padding-bottom: 8px; margin-top: 30px; font-size: 14px;">📊 Historical Breakdown (${escapeHtml(windowLabel)})</h2>
+      <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 10px;">
+        <thead>
+          <tr style="background: #f1f5f9;">
+            <th style="border: 1px solid #ddd; padding: 6px; text-align: left;">Time / Date</th>
+            <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Connections</th>
+            <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Queries / Sec</th>
+            <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Slow Queries</th>
+            <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">${engine === 'mongodb' ? 'Collections' : 'Tables'}</th>
+            <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Size (MB)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${history.map((p, idx) => `
+            <tr style="background: ${idx % 2 === 0 ? '#ffffff' : '#f9f9f9'};">
+              <td style="border: 1px solid #ddd; padding: 6px; font-weight: 500;">${escapeHtml(p.time)}</td>
+              <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${na(fmtNum(p.activeConnections))}</td>
+              <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${na(fmtNum(p.queriesPerSecond))}</td>
+              <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${na(fmtNum(p.slowQueries))}</td>
+              <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${na(fmtNum(p.totalTables))}</td>
+              <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${na(isNum(p.sizeMB) ? p.sizeMB.toFixed(2) : null)}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>` : '';
+
+    const el = document.createElement('div');
+    el.style.cssText = 'padding: 24px; font-family: Arial, sans-serif; font-size: 12px; color: #0f172a;';
+    el.innerHTML = `
       <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid #0d9da4; padding-bottom: 14px; margin-bottom: 20px;">
         <div style="display: flex; align-items: center; gap: 12px;">
           <img src="/allatone_logo.jpg" style="height: 52px; width: auto; object-fit: contain; border-radius: 8px; border: 1px solid #e2e8f0; padding: 3px; background: #ffffff;" alt="Allatone Logo" />
@@ -277,74 +442,32 @@ export default function ConnectionMonitor() {
           </div>
         </div>
         <div style="text-align: right;">
-          <div style="font-size: 15px; font-weight: bold; color: #0f172a;">${getTypeIcon(dbType)} Database Monitoring Report</div>
-          <div style="font-size: 10px; color: #64748b; margin-top: 3px;">📅 Generated: ${new Date().toLocaleString('en-IN')}</div>
+          <div style="font-size: 15px; font-weight: bold; color: #0f172a;">${icon} Database Monitoring Report</div>
+          <div style="font-size: 10px; color: #64748b; margin-top: 3px;">📅 Generated: ${generated}</div>
         </div>
-      </div>
-      
-      <div style="margin-bottom: 24px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 16px; border-radius: 10px; font-size: 13px; line-height: 1.6;">
-        <div style="font-size: 17px; font-weight: bold; margin-bottom: 10px; color: #0f172a;">
-          ${getTypeIcon(dbType)} ${connectionName || 'Database Connection'}
-        </div>
-        <strong>Database Engine:</strong> ${getTypeIcon(dbType)} ${dbType?.toUpperCase() || 'N/A'}<br/>
-        <strong>Host IP / Port:</strong> 📍 ${connectionHost}:${connectionPort}<br/>
-        <strong>Database Scope:</strong> Whole Connection (All databases)<br/>
-        <strong>Monitoring Range:</strong> ${range === 'current' ? `Live (Filters: ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''})` : range}<br/>
-        <strong>Report Generated:</strong> 📅 ${new Date().toLocaleString('en-IN')}<br/>
       </div>
 
-      <h2 style="border-bottom: 2px solid #333; padding-bottom: 10px; font-size: 15px; margin-top: 20px;">
-        ${getTypeIcon(dbType)} ${dbType?.toUpperCase()} Server Performance Metrics
-      </h2>
+      <div style="margin-bottom: 24px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 16px; border-radius: 10px; font-size: 13px; line-height: 1.6;">
+        <div style="font-size: 17px; font-weight: bold; margin-bottom: 10px; color: #0f172a;">${icon} ${escapeHtml(conn?.name || 'Database Connection')}</div>
+        <strong>Status:</strong> ${escapeHtml(status.label)}<br/>
+        <strong>Database Engine:</strong> ${icon} ${engineName}<br/>
+        <strong>Host IP / Port:</strong> 📍 ${na(host)}<br/>
+        <strong>Database Scope:</strong> ${escapeHtml(sizeScope)}<br/>
+        <strong>Monitoring Range:</strong> ${escapeHtml(windowLabel)}<br/>
+        <strong>Report Generated:</strong> 📅 ${generated}<br/>
+      </div>
+
+      <h2 style="border-bottom: 2px solid #333; padding-bottom: 10px; font-size: 15px; margin-top: 20px;">${icon} ${engineName} Server Performance Metrics</h2>
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 12px;">
         <tr style="background: #eef2ff;">
           <td style="border: 1px solid #c7d2fe; padding: 9px; font-weight: bold; color: #3730a3;">Database Engine &amp; Logo</td>
-          <td style="border: 1px solid #c7d2fe; padding: 9px; font-weight: bold; color: #3730a3;">${getTypeIcon(dbType)} ${dbType?.toUpperCase()} Database Engine</td>
+          <td style="border: 1px solid #c7d2fe; padding: 9px; font-weight: bold; color: #3730a3;">${icon} ${engineName} Database Engine</td>
         </tr>
         <tr>
           <td style="border: 1px solid #ddd; padding: 9px;"><strong>Server Host / IP Address</strong></td>
-          <td style="border: 1px solid #ddd; padding: 9px; font-family: monospace; font-weight: bold; color: #1e293b;">📍 ${connectionHost}:${connectionPort}</td>
+          <td style="border: 1px solid #ddd; padding: 9px; font-family: monospace; font-weight: bold; color: #1e293b;">📍 ${na(host)}</td>
         </tr>
-        <tr style="background: #f9f9f9;">
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Active Connections</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('activeConnections') ? monitorData.activeConnections : 'N/A'} / ${hasMetric('maxConnections') ? monitorData.maxConnections : 'N/A'}</td>
-        </tr>
-        <tr>
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Connection Usage %</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('activeConnections') && hasMetric('maxConnections') ? `${Math.round((monitorData.activeConnections / monitorData.maxConnections) * 100)}%` : 'N/A'}</td>
-        </tr>
-        <tr style="background: #f9f9f9;">
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Queries / Ops Per Second</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('queriesPerSecond') ? monitorData.queriesPerSecond : 'N/A'}</td>
-        </tr>
-        <tr>
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Slow Queries</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('slowQueries') ? monitorData.slowQueries : 'N/A'}</td>
-        </tr>
-        <tr style="background: #f9f9f9;">
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Database Size</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.sizeMB || monitorData.size} MB</td>
-        </tr>
-        <tr>
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Total ${dbType === 'mongodb' ? 'Collections' : 'Tables'}</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.totalTables || monitorData.totalCollections || 0}</td>
-        </tr>
-        <tr style="background: #f9f9f9;">
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Server Uptime</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('uptime') ? `${Math.floor((monitorData.uptime || 0) / 3600)}h ${Math.floor(((monitorData.uptime || 0) % 3600) / 60)}m` : 'N/A'}</td>
-        </tr>
-        <tr>
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Network Traffic Sent</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('bytesSent') ? `${((monitorData.bytesSent || 0) / 1024 / 1024).toFixed(2)} MB` : 'N/A'}</td>
-        </tr>
-        <tr style="background: #f9f9f9;">
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Network Traffic Received</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('bytesReceived') ? `${((monitorData.bytesReceived || 0) / 1024 / 1024).toFixed(2)} MB` : 'N/A'}</td>
-        </tr>
-        <tr>
-          <td style="border: 1px solid #ddd; padding: 8px;"><strong>Cache / Buffer Pool Hit Rate</strong></td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${hasMetric('cacheHitRate') ? `${monitorData.cacheHitRate}%` : 'N/A'}</td>
-        </tr>
+        ${metricRows}
       </table>
 
       ${historyTableHTML}
@@ -354,594 +477,242 @@ export default function ConnectionMonitor() {
           <img src="/allatone_logo.jpg" style="height: 24px; width: auto; object-fit: contain; border-radius: 4px;" alt="Allatone Logo" />
           <span style="font-weight: bold; color: #0d9da4; font-size: 11px;">Allatone Database Management System (DMS)</span>
         </div>
-        <div>Generated by Database Manager | ${new Date().toLocaleString('en-IN')}</div>
-      </div>
-    `;
-
-    const options = {
-      margin: 10,
-      filename: `monitoring-${connectionName || 'database'}-${new Date().getTime()}.pdf`,
-      image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2 },
-      jsPDF: { orientation: 'portrait', unit: 'mm', format: 'a4' }
-    };
-
+        <div>Generated by Database Manager | ${generated}</div>
+      </div>`;
     try {
       const mod = await import('html2pdf.js');
       const html2pdf = mod.default || mod;
-      html2pdf().set(options).from(element).save();
-    } catch (e) {
-      console.error('PDF generation failed', e);
-      alert('PDF generation failed: ' + (e.message || e));
+      await html2pdf().set({
+        margin: 10,
+        filename: `monitoring-${(conn?.name || 'database').replace(/[^\w-]+/g, '_')}-${Date.now()}.pdf`,
+        image: { type: 'jpeg', quality: 0.98 },
+        html2canvas: { scale: 2 },
+        jsPDF: { orientation: 'portrait', unit: 'mm', format: 'a4' },
+      }).from(el).save();
+    } catch (err) {
+      console.error('PDF export failed', err);
+      window.alert(`PDF generation failed: ${err.message || err}`);
     }
   };
 
-  const getTypeIcon = (type) => {
-    if (type === 'mysql') return '🐬';
-    if (type === 'postgresql') return '🐘';
-    if (type === 'mongodb') return '🍃';
-    return '🗄️';
-  };
-
-  if (loadingConn) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="w-10 h-10 border-4 border-gray-300 border-t-gray-800 rounded-full animate-spin mx-auto mb-3"></div>
-          <p className="text-gray-500 text-sm">Loading monitoring configurations...</p>
-        </div>
-      </div>
-    );
-  }
+  const size = fmtSize(metrics?.sizeMB);
 
   return (
-    <div className="min-h-screen bg-gray-50 text-left">
-      <Navbar
-        backTo="/connections"
-        backText="Connections"
-        extraLeft={
-          <span className="text-sm font-medium text-gray-900">
-            {getTypeIcon(dbType)} {connectionName} (Connection Monitoring)
-          </span>
-        }
-      />
+    <div className="cm-page">
+      <Navbar backTo="/connections" backText="Connections" />
 
-      <div className="w-[90%] mx-auto py-8">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 gap-4">
-          <div>
-            <h2 className="text-2xl font-semibold text-gray-900">Database Connection Monitoring</h2>
-            <p className="text-sm text-gray-500 mt-1">
-              Entire database server connection stats and live performance metrics.
-            </p>
-          </div>
-          {activeTab === 'metrics' && (
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Range:</span>
-                <select
-                  value={range}
-                  onChange={(e) => {
-                    setRange(e.target.value);
-                    setAutoRefresh(false); // turn off auto refresh for historical data views
-                  }}
-                  className="px-3 py-2 bg-white border border-gray-350 text-gray-700 text-xs font-bold rounded-lg hover:border-gray-400 focus:outline-none focus:ring-2 focus:ring-[#0d9da4] transition shadow-xs"
-                >
-                  <option value="current">current (live)</option>
-                  <option value="1day">1day</option>
-                  <option value="2day">2day</option>
-                  <option value="3day">3day</option>
-                  <option value="4day">4day</option>
-                  <option value="5day">5day</option>
-                  <option value="custom">custom date</option>
-                </select>
+      <div className="cm-wrap">
+        {/* Header */}
+        <header className="cm-head">
+          <div className="cm-head-main">
+          <div className="cm-id">
+            <span className={`cm-logo is-${status.tone}`}><EngineIcon type={engine} size={30} /><i className="cm-logo-dot" aria-hidden="true" /></span>
+            <div className="min-w-0">
+              <p className="cm-eyebrow">Connection monitoring</p>
+              <h1 className="cm-title">{conn?.name || (connError ? 'Connection' : 'Loading...')}</h1>
+              <div className="cm-meta">
+                <span className={`cm-pill is-${status.tone} ${refreshEvery && status.tone === 'ok' ? 'is-live' : ''}`}>{status.label}</span>
+                <span>{engineLabel}</span>
+                {host && <span className="cm-host">{host}</span>}
+                {lastUpdated && <span>Updated {lastUpdated.toLocaleTimeString('en-IN')}</span>}
               </div>
-              {range === 'custom' && (
-                <div className="flex items-center gap-1.5 bg-gray-50 px-2 py-1 rounded-lg border border-gray-300">
-                  <input
-                    type="date"
-                    value={customStartDate}
-                    onChange={(e) => setCustomStartDate(e.target.value)}
-                    className="px-2 py-1 bg-white border border-gray-250 rounded text-xs font-semibold text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#0d9da4]"
-                  />
-                  <span className="text-gray-450 text-xs font-bold">to</span>
-                  <input
-                    type="date"
-                    value={customEndDate}
-                    onChange={(e) => setCustomEndDate(e.target.value)}
-                    className="px-2 py-1 bg-white border border-gray-250 rounded text-xs font-semibold text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#0d9da4]"
-                  />
-                </div>
-              )}
-              <button
-                onClick={fetchMonitoring}
-                disabled={monitorLoading}
-                className="px-4 py-2 border border-gray-300 bg-white text-gray-700 text-sm rounded-lg hover:bg-gray-50 disabled:opacity-60 font-medium transition"
-              >
-                {monitorLoading ? 'Loading...' : '🔄 Refresh'}
-              </button>
-              <button
-                onClick={() => setAutoRefresh(!autoRefresh)}
-                className={`px-4 py-2 text-sm rounded-lg transition font-medium ${
-                  autoRefresh
-                    ? 'bg-green-600 text-white hover:bg-green-700'
-                    : 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
-                }`}
-              >
-                {autoRefresh ? '⏸ Auto ON' : '▶ Auto OFF'}
-              </button>
-              <button
-                onClick={downloadMonitoringPDF}
-                disabled={!monitorData}
-                className="px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed font-medium transition"
-              >
-                📥 Download PDF
-              </button>
             </div>
-          )}
-        </div>
-
-        {/* Tab Switcher Navigation */}
-        <div className="flex border-b border-gray-200 mb-6">
-          <button
-            onClick={() => setActiveTab('metrics')}
-            className={`pb-2.5 px-4 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${
-              activeTab === 'metrics'
-                ? 'text-[#0d9da4]'
-                : 'border-transparent text-gray-400 hover:text-gray-600'
-            }`}
-            style={activeTab === 'metrics' ? { borderColor: '#0d9da4' } : {}}
-          >
-            📊 Live Metrics
-          </button>
-          <button
-            onClick={() => setActiveTab('alerts')}
-            className={`pb-2.5 px-4 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${
-              activeTab === 'alerts'
-                ? 'text-[#0d9da4]'
-                : 'border-transparent text-gray-400 hover:text-gray-600'
-            }`}
-            style={activeTab === 'alerts' ? { borderColor: '#0d9da4' } : {}}
-          >
-            🚨 Active Alerts
-          </button>
-          {canManageMonitoring && <button
-            onClick={() => setActiveTab('settings')}
-            className={`pb-2.5 px-4 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${
-              activeTab === 'settings'
-                ? 'text-[#0d9da4]'
-                : 'border-transparent text-gray-400 hover:text-gray-600'
-            }`}
-            style={activeTab === 'settings' ? { borderColor: '#0d9da4' } : {}}
-          >
-            ⚙️ Alert Settings
-          </button>}
-        </div>
-
-        {error && (
-          <div className="mb-6 bg-red-50 text-red-600 text-sm px-4 py-3 rounded-lg border border-red-200">
-            ❌ {error}
           </div>
-        )}
-
-        {activeTab === 'metrics' && (
-          <>
-            {!monitorData ? (
-              <div className="bg-white rounded-xl border border-gray-200 p-12 text-center shadow-sm">
-            <p className="text-gray-400 text-sm mb-4">Click "Load" to start fetching monitoring data</p>
-            <button
-              onClick={fetchMonitoring}
-              className="px-5 py-2.5 bg-gray-900 hover:bg-gray-800 text-white text-sm rounded-lg font-semibold transition"
-            >
-              Load Monitoring Data
+          <div className="cm-actions">
+            <label className="cm-select" title="Reload the numbers automatically">
+              <Icon><path d="M12 7v5l3 2" /><circle cx="12" cy="12" r="9" /></Icon>
+              <select value={refreshEvery} onChange={(e) => setRefreshEvery(Number(e.target.value))} aria-label="Auto-refresh">
+                {REFRESH_OPTIONS.map(([value, label]) => <option key={value} value={value}>{value ? label : 'Auto-refresh off'}</option>)}
+              </select>
+            </label>
+            <button type="button" className="cm-btn" onClick={load} disabled={loading || !customReady}>
+              <Icon className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5" /></Icon>
+              {loading ? 'Checking...' : 'Refresh'}
+            </button>
+            <button type="button" className="cm-btn" onClick={exportCsv} disabled={!history.length} title="History of the chosen window as CSV">
+              <Icon><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></Icon>CSV
+            </button>
+            <button type="button" className="cm-btn is-primary" onClick={exportPdf} disabled={!metrics}>
+              <Icon><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" /><path d="M14 3v5h5" /></Icon>PDF report
             </button>
           </div>
-        ) : (
-          <div className="space-y-6">
-            
-            {/* Universal Server Metric Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">Connections</p>
-                <div className="mb-2">
-                  <p className="text-2xl font-bold text-gray-900">{monitorData.activeConnections ?? 'N/A'}</p>
-                  <p className="text-xs text-gray-400">max: {monitorData.maxConnections ?? 'N/A'}</p>
+          </div>
+
+          {/* Quick server facts */}
+          <dl className="cm-head-stats">
+            {headStats.map((stat) => (
+              <div key={stat.label} className={`cm-stat ${stat.tone ? `is-${stat.tone}` : ''}`}>
+                <dt>{stat.label}</dt>
+                <dd className={stat.value ? '' : 'is-na'} title={stat.value ? undefined : `Not reported by ${engineLabel}`}>{stat.value || 'Not reported'}</dd>
+              </div>
+            ))}
+          </dl>
+        </header>
+
+        {/* Tabs */}
+        <nav className="cm-tabs" aria-label="Monitoring sections">
+          {[
+            { id: 'overview', label: 'Overview', icon: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></> },
+            { id: 'alerts', label: 'Alerts', count: openAlerts, icon: <><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 01-3.4 0" /></> },
+            ...(canManageMonitoring ? [{ id: 'settings', label: 'Alert settings', icon: <><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></> }] : []),
+          ].map((tab) => (
+            <button key={tab.id} type="button" className={`cm-tab ${activeTab === tab.id ? 'is-active' : ''}`} aria-pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)}>
+              <Icon>{tab.icon}</Icon>
+              {tab.label}
+              {tab.count > 0 && <span className="cm-tab-count">{tab.count}</span>}
+            </button>
+          ))}
+        </nav>
+
+        {connError && <div className="cm-alert">{connError}</div>}
+
+        {activeTab === 'overview' && (
+          <>
+            {/* Health */}
+            {checks.length > 0 && (
+              <section className="cm-card">
+                <div className="cm-card-head">
+                  <h2 className="cm-card-title">Health checks</h2>
+                  <span className={`cm-score is-${passing === checks.length ? 'ok' : checks.some((c) => c.tone === 'down') ? 'down' : 'warn'}`}>
+                    <b>{passing} of {checks.length}</b> passing
+                    <span className="cm-score-bar" aria-hidden="true"><span style={{ width: `${(passing / checks.length) * 100}%` }} /></span>
+                  </span>
                 </div>
-                {hasMetric('activeConnections') && hasMetric('maxConnections') && <div className="space-y-1">
-                  <div className="flex justify-between text-xs text-gray-500">
-                    <span>Usage</span>
-                    <span className={`font-bold ${
-                      (monitorData.activeConnections / Math.max(monitorData.maxConnections, 1)) * 100 > 80 ? 'text-red-600' : 'text-green-600'
-                    }`}>
-                      {Math.round((monitorData.activeConnections / Math.max(monitorData.maxConnections, 1)) * 100)}%
-                    </span>
-                  </div>
-                  <div className="w-full bg-gray-100 rounded-full h-1.5">
-                    <div
-                      className={`h-1.5 rounded-full ${
-                        (monitorData.activeConnections / Math.max(monitorData.maxConnections, 1)) * 100 > 80 ? 'bg-red-500' : 'bg-green-500'
-                      }`}
-                      style={{ width: `${Math.min((monitorData.activeConnections / Math.max(monitorData.maxConnections, 1)) * 100, 100)}%` }}
-                    />
-                  </div>
-                </div>
-                }
-              </div>
-
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">QPS / Ops</p>
-                <p className="text-2xl font-bold text-gray-900">{monitorData.queriesPerSecond ?? 'N/A'}</p>
-                <p className="text-xs text-gray-400 mt-1">Queries / Second</p>
-              </div>
-
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">Slow Queries</p>
-                <p className={`text-2xl font-bold ${monitorData.slowQueries > 0 ? 'text-amber-600' : 'text-gray-900'}`}>
-                  {monitorData.slowQueries ?? 'N/A'}
-                </p>
-                <p className="text-xs text-gray-400 mt-1">Total recorded</p>
-              </div>
-
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">{dbType === 'oracle' ? 'Schema Size' : 'Server Size'}</p>
-                <p className="text-2xl font-bold text-gray-900">{monitorData.sizeMB}</p>
-                <p className="text-xs text-gray-400 mt-1">{dbType === 'oracle' ? 'MB (Current schema)' : 'MB (All databases)'}</p>
-              </div>
-
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">{dbType === 'mongodb' ? 'Total Collections' : 'Total Tables'}</p>
-                <p className="text-2xl font-bold text-gray-900">{monitorData.totalTables || monitorData.totalCollections || 0}</p>
-                <p className="text-xs text-gray-400 mt-1">{dbType === 'oracle' ? 'In current schema' : 'Across all schemas'}</p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">Server Uptime</p>
-                <p className="text-lg font-bold text-gray-900">
-                  {monitorData.uptime === null || monitorData.uptime === undefined ? 'N/A' : `${Math.floor((monitorData.uptime || 0) / 86400)}d ${Math.floor(((monitorData.uptime || 0) % 86400) / 3600)}h ${Math.floor(((monitorData.uptime || 0) % 3600) / 60)}m`}
-                </p>
-              </div>
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">Network Traffic Sent</p>
-                <p className="text-lg font-bold text-gray-900">
-                  {monitorData.bytesSent === null || monitorData.bytesSent === undefined ? 'N/A' : `${((monitorData.bytesSent || 0) / 1024 / 1024).toFixed(2)} MB`}
-                </p>
-              </div>
-              <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs">
-                <p className="text-xs text-gray-500 font-bold uppercase mb-2">Network Traffic Received</p>
-                <p className="text-lg font-bold text-gray-900">
-                  {monitorData.bytesReceived === null || monitorData.bytesReceived === undefined ? 'N/A' : `${((monitorData.bytesReceived || 0) / 1024 / 1024).toFixed(2)} MB`}
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-xs flex justify-between items-center">
-              <div>
-                <h3 className="text-xs text-gray-500 font-bold uppercase">Memory / Buffer Cache Hit Rate</h3>
-                <p className="text-xs text-gray-400 mt-0.5">Higher is better. Measures database reading efficiency from memory vs disk.</p>
-              </div>
-              <div className="text-right">
-                <span className="text-2xl font-bold text-gray-900">{monitorData.cacheHitRate === null || monitorData.cacheHitRate === undefined ? 'N/A' : `${monitorData.cacheHitRate}%`}</span>
-              </div>
-            </div>
-
-            {/* Hourly Trend charts */}
-            {monitorData && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {/* 1. Active Connections */}
-                <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                    📈 Active Connections Trend ({range === 'current' ? (currentHourFilter === 'live' ? '⚡ Live Feed' : `Last ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''}`) : (range === 'custom' ? 'Custom Range' : range)})
-                  </h3>
-                  {!hasMetric('activeConnections') && <p className="text-sm text-gray-400 mb-2">N/A</p>}
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={displayedHistory}>
-                      <defs>
-                        <linearGradient id="colorConnections" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25}/>
-                          <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                        labelStyle={{ fontWeight: 'bold', fontSize: '10px', color: '#111827' }}
-                        itemStyle={{ fontSize: '11px' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="activeConnections"
-                        stroke="#3b82f6"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorConnections)"
-                        name="Active Connections"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-
-                {/* 2. Queries Per Second */}
-                <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                    ⚡ Queries Per Second Trend ({range === 'current' ? (currentHourFilter === 'live' ? '⚡ Live Feed' : `Last ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''}`) : (range === 'custom' ? 'Custom Range' : range)})
-                  </h3>
-                  {!hasMetric('queriesPerSecond') && <p className="text-sm text-gray-400 mb-2">N/A</p>}
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={displayedHistory}>
-                      <defs>
-                        <linearGradient id="colorQPS" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.25}/>
-                          <stop offset="95%" stopColor="#10b981" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                        labelStyle={{ fontWeight: 'bold', fontSize: '10px', color: '#111827' }}
-                        itemStyle={{ fontSize: '11px' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="queriesPerSecond"
-                        stroke="#10b981"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorQPS)"
-                        name="Queries / Sec"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-
-                {/* 3. Slow Queries */}
-                <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                    ⚠️ Slow Queries Trend ({range === 'current' ? (currentHourFilter === 'live' ? '⚡ Live Feed' : `Last ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''}`) : (range === 'custom' ? 'Custom Range' : range)})
-                  </h3>
-                  {!hasMetric('slowQueries') && <p className="text-sm text-gray-400 mb-2">N/A</p>}
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={displayedHistory}>
-                      <defs>
-                        <linearGradient id="colorSlow" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#ef4444" stopOpacity={0.25}/>
-                          <stop offset="95%" stopColor="#ef4444" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                        labelStyle={{ fontWeight: 'bold', fontSize: '10px', color: '#111827' }}
-                        itemStyle={{ fontSize: '11px' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="slowQueries"
-                        stroke="#ef4444"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorSlow)"
-                        name="Slow Queries"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-
-                {/* 4. Database Size */}
-                <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                    💾 {dbType === 'oracle' ? 'Schema Size' : 'Server Size'} (MB) ({range === 'current' ? (currentHourFilter === 'live' ? '⚡ Live Feed' : `Last ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''}`) : (range === 'custom' ? 'Custom Range' : range)})
-                  </h3>
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={displayedHistory}>
-                      <defs>
-                        <linearGradient id="colorSize" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.25}/>
-                          <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                        labelStyle={{ fontWeight: 'bold', fontSize: '10px', color: '#111827' }}
-                        itemStyle={{ fontSize: '11px' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="sizeMB"
-                        stroke="#8b5cf6"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorSize)"
-                        name="Size (MB)"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-
-                {/* 5. Total Tables */}
-                <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                    📋 {dbType === 'mongodb' ? 'Total Collections' : 'Total Tables'} Trend ({range === 'current' ? (currentHourFilter === 'live' ? '⚡ Live Feed' : `Last ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''}`) : (range === 'custom' ? 'Custom Range' : range)})
-                  </h3>
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={displayedHistory}>
-                      <defs>
-                        <linearGradient id="colorTables" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#ec4899" stopOpacity={0.25}/>
-                          <stop offset="95%" stopColor="#ec4899" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                        labelStyle={{ fontWeight: 'bold', fontSize: '10px', color: '#111827' }}
-                        itemStyle={{ fontSize: '11px' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="totalTables"
-                        stroke="#ec4899"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorTables)"
-                        name="Total Tables"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-
-                {/* 6. Network Traffic */}
-                <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                    🌐 Network Traffic (MB) ({range === 'current' ? (currentHourFilter === 'live' ? '⚡ Live Feed' : `Last ${currentHourFilter} Hour${currentHourFilter > 1 ? 's' : ''}`) : (range === 'custom' ? 'Custom Range' : range)})
-                  </h3>
-                  {!hasMetric('bytesSent') || !hasMetric('bytesReceived') ? <p className="text-sm text-gray-400 mb-2">N/A</p> : null}
-                  <ResponsiveContainer width="100%" height={220}>
-                    <AreaChart data={displayedHistory}>
-                      <defs>
-                        <linearGradient id="colorSent" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.2}/>
-                          <stop offset="95%" stopColor="#f59e0b" stopOpacity={0}/>
-                        </linearGradient>
-                        <linearGradient id="colorRecv" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.2}/>
-                          <stop offset="95%" stopColor="#06b6d4" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#9ca3af', fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                        labelStyle={{ fontWeight: 'bold', fontSize: '10px', color: '#111827' }}
-                        itemStyle={{ fontSize: '11px' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="bytesSent"
-                        stroke="#f59e0b"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorSent)"
-                        name="Bytes Sent (MB)"
-                        // convert bytes to MB inside tooltips if they want, but mapping raw metrics is good
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="bytesReceived"
-                        stroke="#06b6d4"
-                        strokeWidth={2}
-                        fillOpacity={1}
-                        fill="url(#colorRecv)"
-                        name="Bytes Received (MB)"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
-
-
-            {/* Hour Filter buttons for Current Live mode */}
-            {range === 'current' && monitorHistory && monitorHistory.length > 0 && (
-              <div className="bg-white dark:bg-gray-850 rounded-2xl border border-gray-250 dark:border-gray-700 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3 mb-4 text-left">
-                <div>
-                  <h4 className="text-xs font-bold text-gray-900 dark:text-white">
-                    📊 Monitoring Timeline: {currentHourFilter === 'live' ? '⚡ Live Real-Time Feed' : `Last ${currentHourFilter} Hours`}
-                  </h4>
-                  <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5">Filter the breakdown timeline display range below.</p>
-                </div>
-                <div className="flex items-center gap-1.5 bg-gray-100 dark:bg-gray-900 p-1 rounded-xl border border-gray-200 dark:border-gray-700">
-                  {['live', 1, 2, 3, 4, 5].map(h => (
-                    <button
-                      key={h}
-                      onClick={() => setCurrentHourFilter(h)}
-                      className={`px-3 py-1.5 text-xs font-bold rounded-lg transition ${
-                        currentHourFilter === h
-                          ? 'bg-[#0d9da4] text-white shadow-xs'
-                          : 'text-gray-500 dark:text-gray-400 hover:text-gray-950'
-                      }`}
-                    >
-                      {h === 'live' ? '⚡ Live' : `${h}hour`}
-                    </button>
+                <div className="cm-health">
+                  {checks.map((check) => (
+                    <div key={check.title} className={`cm-check is-${check.tone}`}>
+                      <span className="cm-check-icon">
+                        <Icon>{check.tone === 'ok' ? <path d="M5 12.5l4.5 4.5L19 7.5" /> : check.tone === 'warn' ? <path d="M12 8v5M12 16.5h.01" /> : <path d="M18 6L6 18M6 6l12 12" />}</Icon>
+                      </span>
+                      <div className="min-w-0">
+                        <p className="cm-check-title">{check.title}</p>
+                        <p className="cm-check-text">{check.text}</p>
+                        {check.action && <button type="button" className="cm-check-link" onClick={check.action.run}>{check.action.label} →</button>}
+                      </div>
+                    </div>
                   ))}
                 </div>
-              </div>
+              </section>
             )}
 
-            {/* Hourly History Table */}
-            {monitorHistory && monitorHistory.length > 0 && (
-              <div className="bg-white rounded-2xl border border-gray-250 p-5 shadow-xs">
-                <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4">
-                  📊 Hourly Breakdown ({range === 'current' ? (currentHourFilter === 'live' ? 'Live Feed' : `Last ${currentHourFilter} Hours`) : range})
-                </h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse">
-                    <thead className="bg-gray-50 border-b border-gray-200">
-                      <tr>
-                        <th className="px-4 py-3 text-gray-600 font-semibold">Time / Hour</th>
-                        <th className="px-4 py-3 text-right text-gray-600 font-semibold">Connections</th>
-                        <th className="px-4 py-3 text-right text-gray-600 font-semibold">QPS / Ops</th>
-                        <th className="px-4 py-3 text-right text-gray-600 font-semibold">Slow Queries</th>
-                        <th className="px-4 py-3 text-right text-gray-600 font-semibold">{dbType === 'mongodb' ? 'Collections' : 'Tables'}</th>
-                        <th className="px-4 py-3 text-right text-gray-600 font-semibold">Size (MB)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {displayedHistory.map((hour, i) => (
-                        <tr key={i} className="hover:bg-gray-50 align-middle">
-                          <td className="px-4 py-2.5 text-gray-700 font-medium">{hour.hour}</td>
-                          <td className="px-4 py-2.5 text-right text-gray-700">{hasMetric('activeConnections') ? hour.activeConnections ?? 0 : 'N/A'}</td>
-                          <td className="px-4 py-2.5 text-right text-gray-700">{hasMetric('queriesPerSecond') ? hour.queriesPerSecond ?? 0 : 'N/A'}</td>
-                          <td className="px-4 py-2.5 text-right text-gray-700">{hasMetric('slowQueries') ? hour.slowQueries ?? 0 : 'N/A'}</td>
-                          <td className="px-4 py-2.5 text-right text-gray-700">{hour.totalTables || hour.totalCollections || 0}</td>
-                          <td className="px-4 py-2.5 text-right text-gray-700">{hour.sizeMB ?? 0}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+            {/* Key numbers */}
+            <section className="cm-kpis" aria-label="Key numbers">
+              <Kpi label="Active connections" color="#2563eb" data={history} dataKey="activeConnections"
+                icon={<><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" /></>}
+                value={fmtNum(metrics?.activeConnections)} unit={isNum(metrics?.maxConnections) ? ` / ${fmtNum(metrics.maxConnections)}` : ''}
+                percent={usagePercent} note={usagePercent !== null ? `${usagePercent}% of the limit in use` : ' '} />
+              <Kpi label="Queries / sec" color="#059669" data={history} dataKey="queriesPerSecond" value={fmtNum(metrics?.queriesPerSecond)} note={qpsNote}
+                icon={<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />} />
+              <Kpi label="Slow queries" color="#e11d48" data={history} dataKey={slowMeasured ? 'slowQueries' : null} value={fmtNum(metrics?.slowQueries)} note={slowNote}
+                icon={<><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2 2M10 2h4" /></>} />
+              <Kpi label="Storage" color="#7c3aed" data={history} dataKey="sizeMB" value={size?.[0]} unit={size ? ` ${size[1]}` : ''} note={sizeScope}
+                icon={<><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>} />
+              <Kpi label={engine === 'mongodb' ? 'Collections' : 'Tables'} color="#db2777" data={history} dataKey="totalTables" value={fmtNum(metrics?.totalTables ?? metrics?.totalCollections)} note={engine === 'oracle' ? 'In the current schema' : engine === 'mysql' ? 'Across all databases' : ' '}
+                icon={<><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M3 15h18M9 3v18" /></>} />
+              <Kpi label="Cache hit rate" color="#0891b2" value={isNum(metrics?.cacheHitRate) ? Number(metrics.cacheHitRate).toFixed(1) : null} unit="%" percent={isNum(metrics?.cacheHitRate) ? Number(metrics.cacheHitRate) : null} note="Reads served from memory"
+                icon={<><path d="M4 15a8 8 0 1116 0" /><path d="M12 15l4-4" /></>} />
+            </section>
+
+            {/* Trends */}
+            <section className="cm-card">
+              <div className="cm-card-head">
+                <h2 className="cm-card-title">Trends</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="cm-seg" role="group" aria-label="Time window">
+                    {VIEWS.map((v) => (
+                      <button key={v.id} type="button" className={viewId === v.id ? 'is-active' : ''} aria-pressed={viewId === v.id} onClick={() => setViewId(v.id)}>{v.label}</button>
+                    ))}
+                  </div>
+                  {view.id === 'custom' && (
+                    <span className="cm-dates">
+                      <input type="date" aria-label="From date" value={customStart} max={customEnd || undefined} onChange={(e) => setCustomStart(e.target.value)} />
+                      to
+                      <input type="date" aria-label="To date" value={customEnd} min={customStart || undefined} onChange={(e) => setCustomEnd(e.target.value)} />
+                    </span>
+                  )}
                 </div>
               </div>
-            )}
-            
-          </div>
-        )}
+              {view.id === 'custom' && !customReady ? (
+                <p className="cm-empty">Pick both dates to see this window.</p>
+              ) : (
+                <div className="cm-charts">
+                  <ChartCard title="Active connections" data={history} series={[{ key: 'activeConnections', name: 'Active', color: '#2563eb' }]} format={(v) => fmtNum(v)} empty={historyEmpty} />
+                  <ChartCard title="Queries per second" data={history} series={[{ key: 'queriesPerSecond', name: 'Queries/s', color: '#059669' }]} format={(v) => fmtNum(v)} empty={historyEmpty} />
+                  <ChartCard title="Slow queries" data={slowMeasured ? history : []} series={[{ key: 'slowQueries', name: 'Slow', color: '#e11d48' }]} format={(v) => fmtNum(v)} empty={slowMeasured ? historyEmpty : `Not measured for ${engineLabel}.`} />
+                  <ChartCard title="Storage (MB)" data={history} series={[{ key: 'sizeMB', name: 'Size', color: '#7c3aed' }]} format={(v) => fmtSizeText(v)} empty={historyEmpty} />
+                  <ChartCard title={engine === 'mongodb' ? 'Collections' : 'Tables'} data={history} series={[{ key: 'totalTables', name: engine === 'mongodb' ? 'Collections' : 'Tables', color: '#db2777' }]} format={(v) => fmtNum(v)} empty={historyEmpty} />
+                  <ChartCard title="Network traffic, MB (total since start)" data={history} series={[{ key: 'sentMB', name: 'Sent', color: '#d97706' }, { key: 'receivedMB', name: 'Received', color: '#0891b2' }]} format={(v) => fmtSizeText(v)} empty={isNum(metrics?.bytesSent) || !metrics ? historyEmpty : `Not reported by ${engineLabel}.`} />
+                </div>
+              )}
+            </section>
+
+            {/* Tables and history */}
+            <div className="cm-grid-2">
+              <section className="cm-card">
+                <div className="cm-card-head">
+                  <h2 className="cm-card-title">{engine === 'mongodb' ? 'Largest collections' : 'Largest tables'}</h2>
+                  <span className="cm-card-sub">By size</span>
+                </div>
+                {topTables.length === 0 ? (
+                  <p className="cm-empty">{metrics ? 'No tables to show.' : 'Loading...'}</p>
+                ) : (
+                  <div className="cm-top">
+                    {topTables.map((t) => (
+                      <div key={t.table} className="cm-top-row">
+                        <span className="cm-top-name" title={t.table}>{t.table}</span>
+                        <span className="cm-top-size">{fmtSizeText(t.sizeMB) || '—'}</span>
+                        <span className="cm-top-bar"><span style={{ width: `${tableMax > 0 ? Math.max(2, ((Number(t.sizeMB) || 0) / tableMax) * 100) : 0}%` }} /></span>
+                        <span className="cm-top-rows">{fmtNum(t.rows) ?? '?'} {engine === 'mongodb' ? 'documents' : 'rows'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="cm-card">
+                <div className="cm-card-head">
+                  <h2 className="cm-card-title">History</h2>
+                  <span className="cm-card-sub">{windowLabel} · {history.length} {history.length === 1 ? 'point' : 'points'}</span>
+                </div>
+                {history.length === 0 ? (
+                  <p className="cm-empty">{historyEmpty}</p>
+                ) : (
+                  <div className="cm-table-scroll">
+                    <table className="cm-table">
+                      <thead>
+                        <tr><th>Time</th><th>Connections</th><th>Queries/s</th><th>Slow</th><th>Size</th><th>{engine === 'mongodb' ? 'Collections' : 'Tables'}</th></tr>
+                      </thead>
+                      <tbody>
+                        {[...history].reverse().map((p, i) => (
+                          <tr key={`${p.time}-${i}`}>
+                            <td>{p.time}</td>
+                            <td>{fmtNum(p.activeConnections) ?? '—'}</td>
+                            <td>{fmtNum(p.queriesPerSecond) ?? '—'}</td>
+                            <td>{fmtNum(p.slowQueries) ?? '—'}</td>
+                            <td>{fmtSizeText(p.sizeMB) ?? '—'}</td>
+                            <td>{fmtNum(p.totalTables) ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
           </>
         )}
 
-        {activeTab === 'alerts' && (
-          <AlertLogsList connectionId={id} />
-        )}
-
-        {activeTab === 'settings' && canManageMonitoring && (
-          <AlertSettingsTab connectionId={id} />
-        )}
+        {activeTab === 'alerts' && <AlertLogsList connectionId={id} />}
+        {activeTab === 'settings' && canManageMonitoring && <AlertSettingsTab connectionId={id} />}
       </div>
 
-      {/* Real-time Toast alert overlay */}
-      {activeToast && (
-        <div className="fixed bottom-6 right-6 max-w-sm bg-red-650 text-white rounded-xl border border-red-500 shadow-2xl p-4 z-50 flex items-start gap-3 text-left">
-          <span className="text-xl">🚨</span>
+      {toast && (
+        <div className="cm-toast" role="alert">
+          <Icon className="w-5 h-5 shrink-0"><path d="M12 8v5M12 16.5h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></Icon>
           <div>
-            <p className="text-xs font-bold">New Database Alert ({activeToast.severity.toUpperCase()})</p>
-            <p className="text-[11px] text-red-100 mt-1">{activeToast.message}</p>
-            <button
-              onClick={() => setActiveToast(null)}
-              className="text-[10px] underline mt-1.5 block hover:text-white"
-            >
-              Dismiss
-            </button>
+            <p><b>New {String(toast.severity || '').toLowerCase() || 'database'} alert</b></p>
+            <p>{toast.message}</p>
+            <button type="button" onClick={() => { setToast(null); setActiveTab('alerts'); }}>See alerts</button>
           </div>
         </div>
       )}

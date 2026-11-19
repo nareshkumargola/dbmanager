@@ -404,6 +404,24 @@
 .cx-row-main { min-width: 0; }
 .cx-row-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cx-row-title .cx-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 800; }
+.cx-priority-btn {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border: 1px solid #dbe3f0;
+  border-radius: 9px;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.8);
+  transition: color 0.2s, background 0.2s, border-color 0.2s, transform 0.2s;
+  cursor: pointer;
+}
+.cx-priority-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cx-priority-btn:hover { color: #b45309; border-color: #fbbf24; background: #fffbeb; transform: scale(1.06); }
+.cx-priority-btn.is-marked { color: #b45309; border-color: #fcd34d; background: #fffbeb; }
+.cx-priority-btn.is-marked svg { fill: currentColor; }
+.cx-priority-btn:disabled { opacity: 0.55; cursor: wait; transform: none; }
 .cx-state {
   display: inline-flex;
   flex-shrink: 0;

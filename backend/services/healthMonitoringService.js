@@ -5,6 +5,26 @@ const { getConnection } = require('../connections/connectionManager');
 const { sendSlackNotification, sendEmailNotification, sendDiscordNotification } = require('./notificationService');
 const { getOracleMonitoringMetrics } = require('../utils/oracleMonitoringUtils');
 const { createHealthRunner, isUnreachableError } = require('./healthRound');
+const { collectDatabaseStats } = require('../utils/databaseStatsCollector');
+const { recordStatsSnapshot, BACKGROUND_GAP_MS } = require('../utils/databaseStatsHistory');
+
+// Once an hour, keep the Overview card numbers of the connection's own database, so its
+// "vs last week" and "vs last hour" lines have history even when nobody opens the page.
+// Failures here are only logged: they must never turn a healthy connection into an alert.
+const lastOverviewHistoryAt = new Map();
+const recordOverviewHistory = async (connDoc) => {
+  // Don't even query the database until an hour has passed for this connection
+  const id = String(connDoc._id);
+  if (Date.now() - (lastOverviewHistoryAt.get(id) || 0) < BACKGROUND_GAP_MS) return;
+  lastOverviewHistoryAt.set(id, Date.now());
+  try {
+    const { conn, type } = await getConnection(connDoc, connDoc.database);
+    const stats = await collectDatabaseStats(conn, type, connDoc.database);
+    await recordStatsSnapshot({ connectionId: connDoc._id, database: stats.database, stats, minGapMs: BACKGROUND_GAP_MS });
+  } catch (err) {
+    console.warn(`Overview history skipped for connection "${connDoc.name}":`, err.message);
+  }
+};
 
 const resolveRecipientEmails = async (connDoc) => {
   if (connDoc.alertEmail) return connDoc.alertEmail;
@@ -328,7 +348,9 @@ const checkConnection = async (connDoc, io) => {
       console.error(`Health evaluation failed for connection "${connDoc.name}":`, err.message);
     }
   }
-  return recordConnectionSnapshot(connDoc);
+  const snapshotError = await recordConnectionSnapshot(connDoc);
+  if (!snapshotError) await recordOverviewHistory(connDoc);
+  return snapshotError;
 };
 
 exports.checkConnection = checkConnection;

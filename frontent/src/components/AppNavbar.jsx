@@ -4,6 +4,7 @@ import API from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import useTheme from '../hooks/useTheme';
 import useConnectionAlerts from '../hooks/useConnectionAlerts';
+import { usePreviousPage } from '../utils/navHistory';
 import './AppNavbar.css';
 
 const NO_CONNECTIONS = [];
@@ -28,6 +29,13 @@ export default function AppNavbar({
 }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+
+  // Back goes to the page the user actually came from in this tab. Opened directly or after a
+  // reload there is no such page, so the page's own target (backTo) is used instead.
+  const previousPage = usePreviousPage();
+  const showBack = Boolean(previousPage || backTo);
+  const backLabel = previousPage ? previousPage.label : backText;
+  const goBack = () => (previousPage ? navigate(-1) : navigate(backTo));
   const { theme, toggleTheme } = useTheme();
 
   // Connections for alerts: from the page if provided, otherwise loaded here
@@ -99,10 +107,13 @@ export default function AppNavbar({
           onClick={onToggleSidebar}
           aria-label={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
           aria-expanded={sidebarOpen}
-          className="an-icon-btn shrink-0"
+          className={`an-icon-btn an-menu-toggle shrink-0 ${sidebarOpen ? 'is-open' : ''}`}
+          title={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
         >
           <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-            <path d="M4 6h16M4 12h16M4 18h16" />
+            <path className="an-menu-line an-menu-line-top" d="M4 6h16" />
+            <path className="an-menu-line an-menu-line-middle" d="M4 12h16" />
+            <path className="an-menu-line an-menu-line-bottom" d="M4 18h16" />
           </svg>
         </button>
       )}
@@ -120,14 +131,21 @@ export default function AppNavbar({
 
 
       {/* Page context: back link and anything the page adds */}
-      {(backTo || extraLeft) && (
+      {(showBack || extraLeft) && (
         <div className="min-w-0 flex items-center gap-2.5 overflow-hidden">
-          {backTo && (
-            <button type="button" onClick={() => navigate(backTo)} className="an-back-btn shrink-0">
+          {showBack && (
+            <button
+              type="button"
+              onClick={goBack}
+              // Every back button (Dashboard, Connections, ...) gets the same sweep-on-hover animation
+              className="an-back-btn an-back-dashboard shrink-0"
+              aria-label={`Back to ${backLabel || 'previous page'}`}
+              title={`Back to ${backLabel || 'previous page'}`}
+            >
               <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M19 12H5M11 18l-6-6 6-6" />
               </svg>
-              <span className="hidden sm:inline">{backText || 'Back'}</span>
+              <span className="hidden sm:inline">{backLabel || 'Back'}</span>
             </button>
           )}
           {extraLeft && <div className="an-extra min-w-0 truncate">{extraLeft}</div>}
