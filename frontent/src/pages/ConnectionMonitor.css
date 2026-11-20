@@ -17,7 +17,7 @@
   radial-gradient(800px 360px at 100% 0%, rgba(37, 99, 235, 0.06), transparent 60%),
   #f4f7fb; }
 /* The page uses 90% of the screen width */
-.cm-wrap { width: 90%; max-width: none; margin: 0 auto; padding: 24px 0 48px; display: grid; gap: 18px; }
+.cm-wrap { width: 90%; max-width: none; margin: 0 auto; padding: 24px 0 48px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 
 /* Header */
 .cm-head {

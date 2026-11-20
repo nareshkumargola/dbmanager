@@ -450,24 +450,27 @@ exports.getTableDetails = async (req, res) => {
     } else if (type === 'mongodb') {
       const mongoDbName = targetDb || 'test';
       const db = conn.db(mongoDbName);
-      // The listCollections cursor has no skip()/limit() in driver v7, so page the list here
-      const collections = (await db.listCollections().toArray()).slice(offset, offset + limit);
+      // Largest first across the whole database (like MySQL and PostgreSQL), then the requested page.
+      // Views have no size; very large databases are measured on their first 500 collections.
+      const collections = (await db.listCollections({}, { nameOnly: false }).toArray())
+        .filter((col) => col.type !== 'view' && !col.name.startsWith('system.'))
+        .slice(0, 500);
       const collData = [];
-      for (const col of collections) {
-        try {
-          const count = await db.collection(col.name).estimatedDocumentCount().catch(() => 0);
-          const stats = await db.command({ collStats: col.name }).catch(() => null);
-          collData.push({
-            table: col.name,
-            rows: count,
-            sizeMB: stats ? parseFloat((stats.size / 1024 / 1024).toFixed(4)) : 0,
-          });
-        } catch (e) {
-          console.error(`Error loading stats for MongoDB collection ${col.name}:`, e.message);
-        }
+      for (let i = 0; i < collections.length; i += 20) {
+        const batch = await Promise.all(collections.slice(i, i + 20).map(async (col) => {
+          try {
+            const count = await db.collection(col.name).estimatedDocumentCount().catch(() => 0);
+            const stats = await db.command({ collStats: col.name }).catch(() => null);
+            return { table: col.name, rows: count, sizeMB: stats ? parseFloat((stats.size / 1024 / 1024).toFixed(4)) : 0 };
+          } catch (e) {
+            console.error(`Error loading stats for MongoDB collection ${col.name}:`, e.message);
+            return null;
+          }
+        }));
+        collData.push(...batch.filter(Boolean));
       }
-      collData.sort((a, b) => b.rows - a.rows);
-      tableData = collData;
+      collData.sort((a, b) => b.sizeMB - a.sizeMB || b.rows - a.rows);
+      tableData = collData.slice(offset, offset + limit);
     } else if (type === 'oracle') {
       const tables = await conn.execute(`
         WITH table_segments AS (

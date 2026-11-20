@@ -1,161 +1,61 @@
+// Background change capture: reads every connection whose capture is on, at its engine's interval,
+// whether or not anyone has the monitor page open.
 const Connection = require('../models/connectionModel');
 const BinlogState = require('../models/binlogStateModel');
-const { pollBinlogEventsInternal } = require('../controllers/connectionController');
-const { getConnection } = require('../connections/connectionManager');
+const { pollOnce, POLL_EVERY_MS, isLegacyState } = require('./changeLog');
 
-// Map to prevent parallel duplicate polling checks on the same connection
-const processingConnections = new Set();
+const TICK_MS = 2500;
+const MAX_BACKOFF_MS = 5 * 60 * 1000;
+const running = new Set();
+const nextRunAt = new Map();
 
-const pollAllConnections = async (io) => {
+const delayAfterFailure = (type, failures) => Math.min(MAX_BACKOFF_MS, (POLL_EVERY_MS[type] || 10000) * 2 ** Math.min(failures, 8));
+
+const pollState = async (state, io) => {
+  const key = String(state.connectionId);
+  running.add(key);
+  let connectionType = '';
   try {
-    // Fetch all active/saved connections
-    const connections = await Connection.find({ type: { $in: ['mysql', 'postgresql', 'mongodb', 'oracle'] } });
-    
-    for (const connDoc of connections) {
-      const connId = connDoc._id.toString();
-      
-      // Skip if already in process to avoid overlapping interval queries
-      if (processingConnections.has(connId)) continue;
-
-      // Check if there are active socket clients watching this connection
-      const room = io.sockets.adapter.rooms.get(`connection_${connId}`);
-      if (!room || room.size === 0) {
-        continue; // Skip polling if no one is watching
-      }
-      
-      processingConnections.add(connId);
-      
-      try {
-        // Load the saved state coordinates
-        let state = await BinlogState.findOne({ connectionId: connDoc._id });
-        
-        let startLogFile = '';
-        let startPosition = 4;
-        let startMode = 'real';
-        
-        if (!state) {
-          if (connDoc.type === 'oracle') {
-            processingConnections.delete(connId);
-            continue;
-          }
-          if (connDoc.type === 'mongodb' || connDoc.type === 'postgresql') {
-            startLogFile = connDoc.type === 'mongodb' ? 'mock-oplog.000001' : 'mock-wal.000001';
-            startPosition = 100;
-            startMode = 'simulation';
-          } else {
-            // Initialize coordinates from the current MySQL binlog position
-            try {
-              const { conn } = await getConnection(connDoc);
-              let logFile = '';
-              let position = 4;
-              let logBinEnabled = false;
-
-              // Check if binary logging is enabled on target database
-              try {
-                const [logBinVars] = await conn.query("SHOW VARIABLES LIKE 'log_bin'");
-                if (logBinVars && logBinVars.length > 0 && logBinVars[0].Value === 'ON') {
-                  logBinEnabled = true;
-                }
-              } catch (err) {
-                console.warn(`Failed to check log_bin variable for connection ${connId}:`, err.message);
-              }
-
-              if (logBinEnabled) {
-                try {
-                  // Query current file and coordinates
-                  try {
-                    const [binlogStatus] = await conn.query("SHOW BINARY LOG STATUS");
-                    if (binlogStatus && binlogStatus.length > 0) {
-                      logFile = binlogStatus[0].File;
-                      position = binlogStatus[0].Position;
-                    }
-                  } catch (e1) {
-                    const [masterStatus] = await conn.query("SHOW MASTER STATUS");
-                    if (masterStatus && masterStatus.length > 0) {
-                      logFile = masterStatus[0].File;
-                      position = masterStatus[0].Position;
-                    }
-                  }
-                } catch (e2) {
-                  console.warn(`Failed to read binary status for connection ${connId}:`, e2.message);
-                }
-              }
-
-              if (logFile) {
-                startLogFile = logFile;
-                startPosition = position;
-                startMode = 'real';
-              } else {
-                startLogFile = 'mock-binlog.000001';
-                startPosition = 100;
-                startMode = 'simulation';
-              }
-            } catch (connErr) {
-              // Default to simulation mode if target database is unreachable
-              startLogFile = 'mock-binlog.000001';
-              startPosition = 100;
-              startMode = 'simulation';
-            }
-          }
-
-          state = await BinlogState.create({
-            connectionId: connDoc._id,
-            logFile: startLogFile,
-            position: startPosition,
-            mode: startMode
-          });
-        }
-
-        // Run the poller (it retrieves logs and writes to Mongoose BinlogAudit)
-        const result = await pollBinlogEventsInternal(
-          connId, 
-          state.logFile, 
-          state.position, 
-          state.mode, 
-          null,
-          state.cursor
-        );
-
-        if (result && result.success) {
-          // Save the advanced position
-          state.logFile = result.nextLogFile;
-          state.position = result.nextPosition;
-          state.cursor = result.nextCursor || null;
-          state.updatedAt = new Date();
-          await state.save();
-
-          // Broadcast coordinates & events to active watchers
-          if (result.events && result.events.length > 0) {
-            io.to(`connection_${connId}`).emit('binlog_events', {
-              events: result.events,
-              logFile: result.nextLogFile,
-              position: result.nextPosition
-            });
-          } else {
-            io.to(`connection_${connId}`).emit('binlog_location', {
-              logFile: result.nextLogFile,
-              position: result.nextPosition
-            });
-          }
-        }
-      } catch (err) {
-        console.error(`Background poller error for connection ${connId}:`, err.message);
-      } finally {
-        processingConnections.delete(connId);
-      }
+    const connection = await Connection.findById(state.connectionId);
+    if (!connection) {
+      await BinlogState.deleteOne({ _id: state._id });
+      return;
     }
+    connectionType = connection.type;
+    const result = await pollOnce(connection, state, io);
+    // A full batch means more is waiting: read again on the next tick
+    nextRunAt.set(key, Date.now() + (result.more ? 0 : POLL_EVERY_MS[connection.type] || 10000));
   } catch (err) {
-    console.error('Background poller service error:', err.message);
+    state.failures = (state.failures || 0) + 1;
+    state.lastError = err.message || String(err);
+    state.lastPolledAt = new Date();
+    try { await state.save(); } catch { /* the next tick tries again */ }
+    nextRunAt.set(key, Date.now() + delayAfterFailure(connectionType, state.failures));
+    io?.to(`connection_${key}`).emit('binlog_status', { connectionId: key, lastError: state.lastError });
+  } finally {
+    running.delete(key);
   }
 };
 
-const startBackgroundBinlogPoller = (io) => {
-  console.log('📡 Starting background Binlog Poller Daemon...');
-  
-  // Run poller checks every 4 seconds
-  setInterval(() => {
-    pollAllConnections(io);
-  }, 4000);
+const tick = async (io) => {
+  let states;
+  try {
+    states = await BinlogState.find({ active: true });
+  } catch (err) {
+    console.error('Change capture: could not load capture states:', err.message);
+    return;
+  }
+  const now = Date.now();
+  const due = states.filter((state) => {
+    const key = String(state.connectionId);
+    return !isLegacyState(state) && !running.has(key) && (nextRunAt.get(key) || 0) <= now;
+  });
+  await Promise.allSettled(due.map((state) => pollState(state, io)));
 };
 
-module.exports = { startBackgroundBinlogPoller };
+const startBackgroundBinlogPoller = (io) => {
+  console.log('📡 Starting background change capture...');
+  setInterval(() => { tick(io); }, TICK_MS);
+};
+
+module.exports = { startBackgroundBinlogPoller, tick };

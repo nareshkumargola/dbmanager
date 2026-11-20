@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const connectionController = require('../controllers/connectionController');
+const changeLogController = require('../controllers/changeLogController');
 const mysqlUserController = require('../controllers/mysqlUserController');
 const mongoUserController = require('../controllers/mongoUserController');
 const pgUserController = require('../controllers/pgUserController');
@@ -26,11 +27,15 @@ router.get('/:id/databases', protect, checkPermission('query'), connectionContro
 router.get('/:id/share', protect, checkPermission('connections'), connectionController.getShareInfo);
 router.put('/:id/share', protect, checkPermission('connections'), connectionController.updateShareInfo);
 
-// Binlog monitoring
-router.post('/:id/binlog/start', protect, checkPermission('binlog'), connectionController.startBinlogMonitoring);
-router.get('/:id/binlog/events', protect, checkPermission('binlog'), connectionController.getBinlogEvents);
-router.get('/:id/binlog/history', protect, checkPermission('binlog'), connectionController.getBinlogHistory);
-router.delete('/:id/binlog/history', protect, checkPermission('binlog'), connectionController.clearBinlogHistory);
+// Change log monitoring (binlog, WAL, oplog, redo)
+router.get('/:id/binlog/status', protect, checkPermission('binlog'), changeLogController.getStatus);
+router.post('/:id/binlog/start', protect, checkPermission('binlog'), changeLogController.startCapture);
+router.post('/:id/binlog/stop', protect, checkPermission('binlog'), changeLogController.stopCapture);
+router.get('/:id/binlog/history', protect, checkPermission('binlog'), changeLogController.getHistory);
+router.get('/:id/binlog/summary', protect, checkPermission('binlog'), changeLogController.getSummary);
+router.delete('/:id/binlog/history', protect, checkPermission('binlog'), changeLogController.clearHistory);
+router.get('/:id/binlog/files', protect, checkPermission('binlog'), changeLogController.getBinlogFiles);
+router.get('/:id/binlog/raw', protect, checkPermission('binlog'), changeLogController.getBinlogRaw);
 
 // MySQL user management
 router.get('/:id/mysql-users', protect, mysqlUserController.listMySQLUsers);

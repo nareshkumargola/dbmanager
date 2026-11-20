@@ -160,107 +160,13 @@ exports.runMysqlQuery = async (req, res) => {
       database || (connectionDoc ? connectionDoc.database : null)
     );
 
-    // Save MySQL query to BinlogAudit collection as part of unified history logs
-    if (connectionId) {
+    // Writes run here show in the change log monitor with the person who ran them
+    if (connectionId && connectionDoc) {
       try {
-        const clean = query.replace(/\/\*.*?\*\//g, '').trim();
-        const upper = clean.toUpperCase();
-        let eventType = 'OTHER';
-
-        if (upper.startsWith('CALL') || upper.startsWith('EXEC') || upper.includes('PROCEDURE') || upper.includes('FUNCTION')) {
-          eventType = 'SP';
-        } else if (upper.startsWith('INSERT')) {
-          eventType = 'INSERT';
-        } else if (upper.startsWith('UPDATE')) {
-          eventType = 'UPDATE';
-        } else if (upper.startsWith('DELETE')) {
-          eventType = 'DELETE';
-        } else if (upper.startsWith('CREATE') || upper.startsWith('ALTER') || upper.startsWith('DROP')) {
-          eventType = 'DDL';
-        }
-
-        let diff = null;
-        try {
-          const { parseSQLDiff } = require('./connectionController');
-          diff = parseSQLDiff(query, eventType);
-        } catch (diffErr) {
-          console.warn('Failed to parse SQL diff:', diffErr.message);
-        }
-
-        const activeDatabaseName = database || (connectionDoc ? connectionDoc.database : 'test');
-        if (diff) {
-          diff.database = activeDatabaseName;
-        } else {
-          diff = {
-            table: 'unknown',
-            database: activeDatabaseName,
-            newData: null,
-            oldData: null
-          };
-        }
-
-        let dbUser = 'User (App)';
-        if (connectionDoc && connectionDoc.username) {
-          dbUser = connectionDoc.username;
-        }
-
-        const { getBinlogAuditModel, getAuditCheckKey } = require('../models/binlogAuditModel');
-        const filterSettings = connectionDoc.binlogFilterSettings || { INSERT: true, UPDATE: true, DELETE: true, DDL: true, SP: true, OTHER: true };
-        const auditCheckKey = getAuditCheckKey(clean, 'Query');
-
-        let auditRecord = null;
-        if (filterSettings[auditCheckKey]) {
-          const BinlogAuditTable = getBinlogAuditModel(connectionDoc, activeDatabaseName, 'INSERT');
-          auditRecord = await BinlogAuditTable.create({
-            connectionId,
-            eventType,
-            statement: clean,
-            originalType: 'Query Editor',
-            pos: 0,
-            logName: 'Query Editor',
-            user: req.user.id || null,
-            diff,
-            dbUser
-          });
-        }
-
-        if (eventType === 'SP' && filterSettings['SP']) {
-          const BinlogAuditSP = getBinlogAuditModel(connectionDoc, activeDatabaseName, 'SP');
-          await BinlogAuditSP.create({
-            connectionId,
-            eventType,
-            statement: clean,
-            originalType: 'Query Editor',
-            pos: 0,
-            logName: 'Query Editor',
-            user: req.user.id || null,
-            diff,
-            dbUser
-          });
-        }
-
-        // Broadcast to the connection's room over Socket.io so the frontend updates instantly!
-        const io = req.app.get('io');
-        if (io && auditRecord) {
-          const BinlogAuditTable = getBinlogAuditModel(connectionDoc, activeDatabaseName, 'INSERT');
-          const populatedRecord = await BinlogAuditTable.findById(auditRecord._id).populate('user', 'name email');
-          io.to(`connection_${connectionId}`).emit('binlog_events', {
-            events: [{
-              _id: populatedRecord._id,
-              eventType: populatedRecord.eventType,
-              statement: populatedRecord.statement,
-              originalType: populatedRecord.originalType,
-              pos: populatedRecord.pos,
-              logName: populatedRecord.logName,
-              timestamp: populatedRecord.timestamp,
-              user: populatedRecord.user,
-              diff: populatedRecord.diff,
-              dbUser: populatedRecord.dbUser
-            }]
-          });
-        }
-      } catch (binlogErr) {
-        console.error('Failed to log query editor command to binlog audit:', binlogErr.message);
+        const { recordAppChange } = require('../services/changeLog');
+        await recordAppChange({ connection: connectionDoc, statement: query, database, userId: req.user.id, io: req.app.get('io') });
+      } catch (changeErr) {
+        console.error('Failed to record query editor change:', changeErr.message);
       }
     }
 

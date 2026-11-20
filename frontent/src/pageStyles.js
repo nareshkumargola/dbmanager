@@ -15,3 +15,4 @@ import './pages/QueryEditor.css';
 import './pages/SystemStatus.css';
 import './pages/HelpDocs.css';
 import './pages/ConnectionMonitor.css';
+import './pages/ConnectionBinlog.css';
