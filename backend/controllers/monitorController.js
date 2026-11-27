@@ -3,6 +3,8 @@ const Connection = require('../models/connectionModel');
 const MonitoringSnapshot = require('../models/monitoringSnapshotModel');
 const Alert = require('../models/alertModel');
 const { getOracleMonitoringMetrics } = require('../utils/oracleMonitoringUtils');
+const pgCatalog = require('../utils/pgCatalog');
+const { formatBytes } = require('../services/changeLog/common');
 
 // ─── HELPER: Group snapshots by hour ──────────────────
 const groupByHour = (snapshots) => {
@@ -257,10 +259,7 @@ exports.getMonitoringData = async (req, res) => {
       const connCount = await conn.query('SELECT count(*) FROM pg_stat_activity');
       const maxConn = await conn.query('SHOW max_connections');
       const dbSize = await conn.query(`SELECT pg_size_pretty(pg_database_size($1)) AS size, pg_database_size($1) as size_bytes`, [dbName]);
-      const tables = await conn.query(`
-        SELECT COUNT(*) FROM information_schema.tables
-        WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-      `);
+      const tables = await conn.query(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${pgCatalog.USER_SCHEMAS}`);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
 
       // Unknown values stay null (shown as "Not reported") rather than a made-up number
@@ -415,20 +414,8 @@ exports.getTableDetails = async (req, res) => {
         indexSize: parseInt(t.INDEX_LENGTH || 0),
       }));
     } else if (type === 'postgresql') {
-      const tables = await conn.query(`
-        SELECT 
-          t.tablename AS table_name,
-          t.schemaname AS table_schema,
-          c.reltuples AS row_estimate,
-          pg_total_relation_size(quote_ident(t.schemaname)||'.'||quote_ident(t.tablename)) AS size_bytes,
-          pg_size_pretty(pg_total_relation_size(quote_ident(t.schemaname)||'.'||quote_ident(t.tablename))) AS size_pretty
-        FROM pg_tables t
-        JOIN pg_namespace n ON n.nspname = t.schemaname
-        JOIN pg_class c ON c.relname = t.tablename AND c.relnamespace = n.oid
-        WHERE t.schemaname NOT IN ('pg_catalog', 'information_schema')
-        ORDER BY pg_total_relation_size(quote_ident(t.schemaname)||'.'||quote_ident(t.tablename)) DESC
-        LIMIT $1 OFFSET $2
-      `, [limit, offset]);
+      // Largest first; sizes by oid so a schema this login cannot use does not fail the list
+      const tables = { rows: await pgCatalog.listTables(conn, { limit, offset, order: 'size' }) };
 
       tableData = tables.rows.map((t) => {
           const schema = t.table_schema || 'public';
@@ -442,7 +429,7 @@ exports.getTableDetails = async (req, res) => {
           return {
             table: displayName,
             rows: rowCount,
-            size: t.size_pretty,
+            size: formatBytes(sizeBytes),
             sizeMB,
             sizeBytes
           };
@@ -452,7 +439,7 @@ exports.getTableDetails = async (req, res) => {
       const db = conn.db(mongoDbName);
       // Largest first across the whole database (like MySQL and PostgreSQL), then the requested page.
       // Views have no size; very large databases are measured on their first 500 collections.
-      const collections = (await db.listCollections({}, { nameOnly: false }).toArray())
+      const collections = (await require('../utils/mongoCatalog').listCollections(db))
         .filter((col) => col.type !== 'view' && !col.name.startsWith('system.'))
         .slice(0, 500);
       const collData = [];
@@ -472,43 +459,29 @@ exports.getTableDetails = async (req, res) => {
       collData.sort((a, b) => b.sizeMB - a.sizeMB || b.rows - a.rows);
       tableData = collData.slice(offset, offset + limit);
     } else if (type === 'oracle') {
-      const tables = await conn.execute(`
-        WITH table_segments AS (
-          SELECT table_name, table_name AS segment_name FROM user_tables
-          UNION ALL
-          SELECT table_name, partition_name AS segment_name FROM user_tab_partitions
-          UNION ALL
-          SELECT table_name, subpartition_name AS segment_name FROM user_tab_subpartitions
-          UNION ALL
-          SELECT table_name, segment_name FROM user_lobs WHERE segment_name IS NOT NULL
-        ),
-        table_sizes AS (
-          SELECT ts.table_name, SUM(us.bytes) AS size_bytes
-          FROM table_segments ts
-          JOIN user_segments us ON us.segment_name = ts.segment_name
-          GROUP BY ts.table_name
-        )
-        SELECT t.table_name, t.num_rows, NVL(s.size_bytes, 0) AS size_bytes
-        FROM user_tables t
-        LEFT JOIN table_sizes s ON s.table_name = t.table_name
-        ORDER BY NVL(s.size_bytes, 0) DESC, t.table_name
-        OFFSET ${offset} ROWS FETCH NEXT ${limit} ROWS ONLY
-      `);
-      const rows = tables.rows || [];
+      // Largest first (ROWNUM paging works on 11g too). Rows come from the optimizer statistics;
+      // only small tables are counted exactly, so a table with millions of rows cannot stall the page.
+      const EXACT_COUNT_BELOW = 64 * 1024 * 1024;
+      const rows = await require('../utils/oracleCatalog').listTables(conn, { limit, offset, order: 'size' });
       tableData = [];
-      for (const tableRow of rows) {
-        const tableName = tableRow.TABLE_NAME || tableRow.table_name;
-        const countResult = await conn.execute(
-          `SELECT COUNT(*) AS ROW_COUNT FROM "${String(tableName).replace(/"/g, '""')}"`
-        );
-        const rowCount = countResult.rows[0]?.ROW_COUNT ?? countResult.rows[0]?.row_count;
-        const sizeBytes = Number(tableRow.SIZE_BYTES ?? tableRow.size_bytes ?? 0);
+      for (const row of rows) {
+        let exact = null;
+        if (row.sizeBytes < EXACT_COUNT_BELOW) {
+          try {
+            const countResult = await conn.execute(`SELECT COUNT(*) AS ROW_COUNT FROM "${String(row.tableName).replace(/"/g, '""')}"`);
+            exact = Number(countResult.rows[0]?.ROW_COUNT ?? countResult.rows[0]?.row_count);
+          } catch (countErr) {
+            // External or otherwise unreadable tables keep the estimate
+          }
+        }
+        const estimate = row.numRows === null || row.numRows === undefined ? null : Number(row.numRows);
         tableData.push({
-          table: tableName,
-          rows: Number(rowCount),
-          estimatedRows: tableRow.NUM_ROWS ?? tableRow.num_rows ?? null,
-          sizeMB: Number((sizeBytes / 1024 / 1024).toFixed(4)),
-          sizeBytes,
+          table: row.tableName,
+          rows: exact ?? estimate ?? 0,
+          rowsExact: exact !== null,
+          estimatedRows: estimate,
+          sizeMB: Number((row.sizeBytes / 1024 / 1024).toFixed(4)),
+          sizeBytes: row.sizeBytes,
         });
       }
     }
@@ -587,7 +560,7 @@ exports.getMonitoringHistory = async (req, res) => {
       const connCount = await conn.query('SELECT count(*) FROM pg_stat_activity');
       const maxConn = await conn.query('SHOW max_connections');
       const dbSize = await conn.query(`SELECT pg_size_pretty(pg_database_size($1)) AS size, pg_database_size($1) as size_bytes`, [dbName]);
-      const tables = await conn.query(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')`);
+      const tables = await conn.query(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${pgCatalog.USER_SCHEMAS}`);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
 
       // Unknown values stay null (shown as "Not reported") rather than a made-up number

@@ -8,25 +8,33 @@ const { restoreMaskedPassword } = require('../utils/connectionString');
 const { mergeViews } = require('../utils/viewUtils');
 const { splitOracleStatements } = require('../utils/oracleQueryUtils');
 const { collectDatabaseStats } = require('../utils/databaseStatsCollector');
+const pgCatalog = require('../utils/pgCatalog');
+const mongoCatalog = require('../utils/mongoCatalog');
+const oracleCatalog = require('../utils/oracleCatalog');
 const { getStatsTrends, recordStatsSnapshot } = require('../utils/databaseStatsHistory');
 
 const getObjectCounts = async (conn, type, database) => {
   const counts = { totalTables: 0, views: 0, procedures: 0, functions: 0, triggers: 0, indexes: 0, constraints: 0 };
 
   if (type === 'mysql') {
-    const [rows] = await conn.execute(`
-      SELECT SUM(TABLE_TYPE = 'BASE TABLE') AS totalTables, SUM(TABLE_TYPE = 'VIEW') AS views
-      FROM information_schema.tables WHERE TABLE_SCHEMA = ?
-    `, [database]);
-    const [routineRows] = await conn.execute(`
-      SELECT ROUTINE_TYPE, COUNT(*) AS count FROM information_schema.routines
-      WHERE ROUTINE_SCHEMA = ? GROUP BY ROUTINE_TYPE
-    `, [database]);
-    const [triggerRows] = await conn.execute('SELECT COUNT(*) AS count FROM information_schema.triggers WHERE trigger_schema = ?', [database]);
-    const [indexRows] = await conn.execute('SELECT COUNT(*) AS count FROM information_schema.statistics WHERE table_schema = ?', [database]);
-    const [constraintRows] = await conn.execute('SELECT COUNT(*) AS count FROM information_schema.table_constraints WHERE table_schema = ?', [database]);
-    counts.totalTables = Number(rows[0]?.totalTables || 0);
-    counts.views = Number(rows[0]?.views || 0);
+    // Each count is read on its own: one refused or slow query leaves the others
+    const read = async (label, sql) => {
+      try {
+        const [rows] = await conn.execute(sql, [database]);
+        return rows;
+      } catch (err) {
+        console.warn(`MySQL ${label} count skipped:`, err.message);
+        return [];
+      }
+    };
+    // Only TABLE_TYPE is read, so MySQL 5.7 and MariaDB do not open every table to count them
+    const tableRows = await read('table', 'SELECT SUM(TABLE_TYPE = \'BASE TABLE\') AS totalTables, SUM(TABLE_TYPE = \'VIEW\') AS views FROM information_schema.tables WHERE TABLE_SCHEMA = ?');
+    const routineRows = await read('routine', 'SELECT ROUTINE_TYPE, COUNT(*) AS count FROM information_schema.routines WHERE ROUTINE_SCHEMA = ? GROUP BY ROUTINE_TYPE');
+    const triggerRows = await read('trigger', 'SELECT COUNT(*) AS count FROM information_schema.triggers WHERE trigger_schema = ?');
+    const indexRows = await read('index', 'SELECT COUNT(DISTINCT TABLE_NAME, INDEX_NAME) AS count FROM information_schema.statistics WHERE table_schema = ?');
+    const constraintRows = await read('constraint', 'SELECT COUNT(*) AS count FROM information_schema.table_constraints WHERE table_schema = ?');
+    counts.totalTables = Number(tableRows[0]?.totalTables || 0);
+    counts.views = Number(tableRows[0]?.views || 0);
     routineRows.forEach(row => {
       if (row.ROUTINE_TYPE === 'PROCEDURE') counts.procedures = Number(row.count || 0);
       if (row.ROUTINE_TYPE === 'FUNCTION') counts.functions = Number(row.count || 0);
@@ -38,68 +46,39 @@ const getObjectCounts = async (conn, type, database) => {
   }
 
   if (type === 'postgresql') {
-    const tableResult = await conn.query(`
-      SELECT COUNT(*) FILTER (WHERE table_type = 'BASE TABLE') AS total_tables,
-             COUNT(*) FILTER (WHERE table_type = 'VIEW') AS views
-      FROM information_schema.tables
-      WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-    `);
-    const matViewResult = await conn.query(`
-      SELECT COUNT(*) AS materialized_views
-      FROM pg_matviews
-      WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
-    `);
-    const routineResult = await conn.query(`
-      SELECT p.prokind, COUNT(*) AS count FROM pg_proc p
-      JOIN pg_namespace n ON n.oid = p.pronamespace
-      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') GROUP BY p.prokind
-    `);
-    const triggerResult = await conn.query("SELECT COUNT(*) AS count FROM information_schema.triggers WHERE trigger_schema NOT IN ('pg_catalog', 'information_schema')");
-    const indexResult = await conn.query("SELECT COUNT(*) AS count FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog', 'information_schema')");
-    const constraintResult = await conn.query("SELECT COUNT(*) AS count FROM information_schema.table_constraints WHERE table_schema NOT IN ('pg_catalog', 'information_schema')");
-    counts.totalTables = Number(tableResult.rows[0]?.total_tables || 0);
-    counts.views = Number(tableResult.rows[0]?.views || 0) + Number(matViewResult.rows[0]?.materialized_views || 0);
-    routineResult.rows.forEach(row => {
-      if (row.prokind === 'p') counts.procedures = Number(row.count || 0);
-      if (row.prokind === 'f') counts.functions = Number(row.count || 0);
-    });
-    counts.triggers = Number(triggerResult.rows[0]?.count || 0);
-    counts.indexes = Number(indexResult.rows[0]?.count || 0);
-    counts.constraints = Number(constraintResult.rows[0]?.count || 0);
-    return counts;
+    // pg_catalog: fast on big databases and not limited to objects this login has privileges on
+    return pgCatalog.objectCounts(conn);
   }
 
   if (type === 'mongodb') {
-    const collections = await conn.db(database || 'test').listCollections({}, { nameOnly: true }).toArray();
+    const db = conn.db(database || 'test');
+    // nameOnly would leave out type and options, which tell views and validators apart
+    const collections = await mongoCatalog.listCollections(db);
+    const real = [];
     for (const collection of collections) {
-      const isView = collection.type === 'view' || !!collection.options?.viewOn;
-      if (isView) {
+      if (collection.type === 'view' || collection.options?.viewOn) {
         counts.views += 1;
         continue;
       }
+      if (collection.name.startsWith('system.')) continue;
       counts.totalTables += 1;
-      try {
-        counts.indexes += (await conn.db(database || 'test').collection(collection.name).indexes()).length;
-      } catch (error) {}
       if (collection.options?.validator) counts.constraints += 1;
+      real.push(collection.name);
+    }
+    // Indexes 20 collections at a time, and only for the first 1000, so a huge database stays quick
+    const MAX_INDEXED = 1000;
+    for (let i = 0; i < Math.min(real.length, MAX_INDEXED); i += 20) {
+      const sizes = await Promise.all(real.slice(i, Math.min(i + 20, MAX_INDEXED)).map((name) => (
+        db.collection(name).indexes().then((list) => list.length).catch(() => 0)
+      )));
+      counts.indexes += sizes.reduce((sum, n) => sum + n, 0);
     }
     return counts;
   }
 
   if (type === 'oracle') {
-    const result = await conn.execute("SELECT object_type, COUNT(*) AS object_count FROM user_objects WHERE object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'INDEX') GROUP BY object_type");
-    result.rows.forEach(row => {
-      const objectType = row.OBJECT_TYPE || row.object_type;
-      const count = Number(row.OBJECT_COUNT || row.object_count || 0);
-      if (objectType === 'TABLE') counts.totalTables = count;
-      if (objectType === 'VIEW') counts.views = count;
-      if (objectType === 'PROCEDURE') counts.procedures = count;
-      if (objectType === 'FUNCTION') counts.functions = count;
-      if (objectType === 'TRIGGER') counts.triggers = count;
-      if (objectType === 'INDEX') counts.indexes = count;
-    });
-    const constraintResult = await conn.execute('SELECT COUNT(*) AS constraint_count FROM user_constraints');
-    counts.constraints = Number(constraintResult.rows[0]?.CONSTRAINT_COUNT || constraintResult.rows[0]?.constraint_count || 0);
+    // Each count on its own, recycle bin (BIN$) left out
+    return oracleCatalog.objectCounts(conn);
   }
 
   return counts;
@@ -444,19 +423,13 @@ exports.getDatabaseObjects = async (req, res) => {
           );
           totalTables = Number(countRows[0]?.totalTables || 0);
         } else if (type === 'postgresql') {
-          const countResult = await conn.query(`
-            SELECT COUNT(*) AS total_tables
-            FROM information_schema.tables
-            WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-              AND table_type = 'BASE TABLE'
-          `);
-          totalTables = Number(countResult.rows[0]?.total_tables || 0);
+          totalTables = (await pgCatalog.objectCounts(conn)).totalTables;
         } else if (type === 'mongodb') {
-          const collections = await conn.db(database || 'test').listCollections({}, { nameOnly: true }).toArray();
-          totalTables = collections.length;
+          // Collections only: views and MongoDB's own system.* collections are not counted
+          const collections = await mongoCatalog.listCollections(conn.db(database || 'test'));
+          totalTables = collections.filter((c) => c.type !== 'view' && !c.options?.viewOn && !c.name.startsWith('system.')).length;
         } else if (type === 'oracle') {
-          const countResult = await conn.execute('SELECT COUNT(*) AS TOTAL_TABLES FROM user_tables');
-          totalTables = Number(countResult.rows[0]?.TOTAL_TABLES || countResult.rows[0]?.total_tables || 0);
+          totalTables = (await oracleCatalog.objectCounts(conn)).totalTables;
         }
       } catch (countError) {
         console.warn('Failed to count total tables:', countError.message);
@@ -469,23 +442,45 @@ exports.getDatabaseObjects = async (req, res) => {
         // The dashboard initially needs names and cheap estimates only. Detailed
         // metadata can still be requested without summary=true.
         try {
-          const [tableRows] = await conn.execute(
-            `SELECT TABLE_NAME, ROUND((DATA_LENGTH + INDEX_LENGTH) / 1024 / 1024, 2) AS sizeMB, TABLE_ROWS as tableRows 
-             FROM information_schema.TABLES 
+          // Names first (MySQL 5.7 and MariaDB answer this without opening every table),
+          // then sizes for just this page of tables
+          const [nameRows] = await conn.execute(
+            `SELECT TABLE_NAME FROM information_schema.TABLES
              WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
              ORDER BY TABLE_NAME
              LIMIT ${tableLimit} OFFSET ${tableOffset}`,
             [database]
           );
-          tables = tableRows.map(r => ({
-            [`Tables_in_${database}`]: r.TABLE_NAME,
-            name: r.TABLE_NAME,
-            sizeMB: parseFloat(r.sizeMB || 0.01),
-            rows: r.tableRows || 0
+          const names = nameRows.map(r => r.TABLE_NAME);
+          const sizes = new Map();
+          if (names.length) {
+            try {
+              const [sizeRows] = await conn.query(
+                `SELECT TABLE_NAME, ROUND((DATA_LENGTH + INDEX_LENGTH) / 1024 / 1024, 2) AS sizeMB, TABLE_ROWS AS tableRows
+                 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (?)`,
+                [database, names]
+              );
+              sizeRows.forEach(r => sizes.set(r.TABLE_NAME, r));
+            } catch (sizeErr) {
+              console.warn('MySQL table sizes skipped:', sizeErr.message);
+            }
+          }
+          tables = names.map(name => ({
+            [`Tables_in_${database}`]: name,
+            name,
+            sizeMB: parseFloat(sizes.get(name)?.sizeMB || 0.01),
+            rows: Number(sizes.get(name)?.tableRows || 0)
           }));
         } catch (e) {
-          const [rows] = await conn.execute(`SHOW TABLES LIMIT ${tableLimit} OFFSET ${tableOffset}`);
-          tables = rows.map(r => ({ name: Object.values(r)[0] }));
+          console.warn('MySQL table list from information_schema failed, using SHOW FULL TABLES:', e.message);
+          try {
+            // SHOW TABLES has no LIMIT, so page the result here
+            const [rows] = await conn.query('SHOW FULL TABLES WHERE Table_type = \'BASE TABLE\'');
+            tables = rows.slice(tableOffset, tableOffset + tableLimit).map(r => ({ name: Object.values(r)[0] }));
+          } catch (showErr) {
+            console.warn('MySQL table list failed:', showErr.message);
+            tables = [];
+          }
         }
 
         if (summaryOnly) {
@@ -594,19 +589,8 @@ exports.getDatabaseObjects = async (req, res) => {
     else if (type === 'postgresql') {
       let tables = [], views = [], procedures = [], functions = [], triggers = [], indexes = [], constraints = [];
       try {
-        const tablesRes = await conn.query(`
-          SELECT 
-            t.tablename AS table_name,
-            t.schemaname AS table_schema,
-            c.reltuples AS row_estimate,
-            pg_total_relation_size(quote_ident(t.schemaname)||'.'||quote_ident(t.tablename)) AS size_bytes
-          FROM pg_tables t
-          JOIN pg_namespace n ON n.nspname = t.schemaname
-          JOIN pg_class c ON c.relname = t.tablename AND c.relnamespace = n.oid
-          WHERE t.schemaname NOT IN ('pg_catalog', 'information_schema')
-          ORDER BY t.tablename
-          LIMIT $1 OFFSET $2
-        `, [tableLimit, tableOffset]);
+        // Sizes by oid: a schema this login cannot use must not empty the whole list
+        const tablesRes = { rows: await pgCatalog.listTables(conn, { limit: tableLimit, offset: tableOffset, order: 'name' }) };
 
         tables = await Promise.all(
           tablesRes.rows.map(async (r) => {
@@ -637,7 +621,10 @@ exports.getDatabaseObjects = async (req, res) => {
             };
           })
         );
-      } catch (e) { tables = []; }
+      } catch (e) {
+        console.warn('PostgreSQL table list failed:', e.message);
+        tables = [];
+      }
 
       if (summaryOnly) {
         const objectCounts = await getObjectCounts(conn, type, database);
@@ -690,7 +677,7 @@ exports.getDatabaseObjects = async (req, res) => {
           SELECT p.proname AS name, n.nspname AS schema, pg_get_functiondef(p.oid) AS definition
           FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
-          WHERE p.prokind = 'p' AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          WHERE ${await pgCatalog.routineFilter(conn, 'procedure')} AND ${pgCatalog.USER_SCHEMAS}
           ORDER BY p.proname
         `);
         procedures = procRes.rows.map(p => ({ name: p.schema === 'public' ? p.name : `${p.schema}.${p.name}`, schema: p.schema, definition: p.definition }));
@@ -702,7 +689,7 @@ exports.getDatabaseObjects = async (req, res) => {
           SELECT p.proname AS name, n.nspname AS schema, pg_get_function_result(p.oid) AS return_type, pg_get_functiondef(p.oid) AS definition
           FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
-          WHERE p.prokind = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          WHERE ${await pgCatalog.routineFilter(conn, 'function')} AND ${pgCatalog.USER_SCHEMAS}
           ORDER BY p.proname
         `);
         functions = funcRes.rows.map(f => ({ name: f.schema === 'public' ? f.name : `${f.schema}.${f.name}`, schema: f.schema, returnType: f.return_type, definition: f.definition }));
@@ -710,13 +697,8 @@ exports.getDatabaseObjects = async (req, res) => {
 
       // Triggers
       try {
-        const trigRes = await conn.query(`
-          SELECT trigger_name AS name, event_manipulation AS event, event_object_table AS table_name, action_statement AS statement
-          FROM information_schema.triggers
-          WHERE trigger_schema NOT IN ('pg_catalog', 'information_schema')
-          ORDER BY trigger_name
-        `);
-        triggers = trigRes.rows.map(t => ({ name: t.name, event: t.event, tableName: t.table_name, statement: t.statement }));
+        const trigRows = await pgCatalog.listTriggers(conn);
+        triggers = trigRows.map(t => ({ name: t.name, event: t.event, tableName: t.schema === 'public' ? t.table_name : `${t.schema}.${t.table_name}`, statement: t.statement }));
       } catch (e) { triggers = []; }
 
       // Indexes
@@ -732,12 +714,7 @@ exports.getDatabaseObjects = async (req, res) => {
 
       // Constraints
       try {
-        const constRes = await conn.query(`
-          SELECT constraint_name AS name, table_name AS table_name, constraint_type AS constraint_type, table_schema AS schema
-          FROM information_schema.table_constraints
-          WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-          ORDER BY table_name, constraint_name
-        `);
+        const constRes = { rows: await pgCatalog.listConstraints(conn) };
         constraints = constRes.rows.map(c => ({ name: c.name, tableName: c.schema === 'public' ? c.table_name : `${c.schema}.${c.table_name}`, constraintType: c.constraint_type }));
       } catch (e) { constraints = []; }
 
@@ -747,7 +724,8 @@ exports.getDatabaseObjects = async (req, res) => {
     else if (type === 'mongodb') {
       const db = conn.db(database || 'test');
       // The listCollections cursor has no skip()/limit() in driver v7, so page the list here
-      const allCollections = await db.listCollections().toArray();
+      // MongoDB's own system.* collections (such as system.views) are not user data
+      const allCollections = (await mongoCatalog.listCollections(db)).filter((c) => !c.name.startsWith('system.'));
       const collectionsRaw = allCollections.slice(tableOffset, tableOffset + tableLimit);
       
       const collections = [];
@@ -821,9 +799,12 @@ exports.getDatabaseObjects = async (req, res) => {
     else if (type === 'oracle') {
       let tables = [], views = [], procedures = [], functions = [], triggers = [], indexes = [], constraints = [];
       try {
-        const r = await conn.execute(`SELECT table_name FROM user_tables ORDER BY table_name OFFSET ${tableOffset} ROWS FETCH NEXT ${tableLimit} ROWS ONLY`);
-        tables = r.rows.map(row => ({ table_name: row.TABLE_NAME || row.table_name || Object.values(row)[0], name: row.TABLE_NAME || row.table_name || Object.values(row)[0], sizeMB: null }));
-      } catch (e) {}
+        // ROWNUM paging also works on Oracle 11g; rows are the statistics estimate
+        const rows = await oracleCatalog.listTables(conn, { limit: tableLimit, offset: tableOffset, order: 'name', withSizes: false });
+        tables = rows.map(row => ({ table_name: row.tableName, name: row.tableName, sizeMB: null, rows: row.numRows ?? undefined }));
+      } catch (e) {
+        console.warn('Oracle table list failed:', e.message);
+      }
 
       if (summaryOnly) {
         const objectCounts = await getObjectCounts(conn, type, database);
@@ -854,17 +835,17 @@ exports.getDatabaseObjects = async (req, res) => {
       } catch (e) {}
 
       try {
-        const t = await conn.execute(`SELECT trigger_name, table_name, triggering_event FROM user_triggers ORDER BY trigger_name`);
+        const t = await conn.execute(`SELECT trigger_name, table_name, triggering_event FROM user_triggers WHERE trigger_name NOT LIKE 'BIN$%' AND (table_name IS NULL OR table_name NOT LIKE 'BIN$%') ORDER BY trigger_name`);
         triggers = t.rows.map(row => ({ name: row.TRIGGER_NAME || row.trigger_name || Object.values(row)[0], tableName: row.TABLE_NAME || row.table_name, event: row.TRIGGERING_EVENT || row.triggering_event }));
       } catch (e) {}
 
       try {
-        const i = await conn.execute(`SELECT index_name, table_name, index_type FROM user_indexes ORDER BY table_name, index_name`);
+        const i = await conn.execute(`SELECT index_name, table_name, index_type FROM user_indexes WHERE index_name NOT LIKE 'BIN$%' AND table_name NOT LIKE 'BIN$%' ORDER BY table_name, index_name`);
         indexes = i.rows.map(row => ({ name: row.INDEX_NAME || row.index_name || Object.values(row)[0], tableName: row.TABLE_NAME || row.table_name }));
       } catch (e) {}
 
       try {
-        const c = await conn.execute(`SELECT constraint_name, table_name, constraint_type FROM user_constraints ORDER BY table_name, constraint_name`);
+        const c = await conn.execute(`SELECT constraint_name, table_name, constraint_type FROM user_constraints WHERE table_name NOT LIKE 'BIN$%' ORDER BY table_name, constraint_name`);
         constraints = c.rows.map(row => ({ name: row.CONSTRAINT_NAME || row.constraint_name || Object.values(row)[0], tableName: row.TABLE_NAME || row.table_name, constraintType: row.CONSTRAINT_TYPE || row.constraint_type }));
       } catch (e) {}
 
@@ -929,8 +910,9 @@ exports.getTableData = async (req, res) => {
     }
 
     else if (type === 'oracle') {
+      // ROWNUM works on 11g as well; quotes in the name are doubled so it stays one identifier
       const r = await conn.execute(
-        `SELECT * FROM "${tableName}" FETCH FIRST 100 ROWS ONLY`
+        `SELECT * FROM "${String(tableName).replace(/"/g, '""')}" WHERE ROWNUM <= 100`
       );
       rows = r.rows;
       columns = r.metaData ? r.metaData.map(col => ({ Field: col.name, Type: 'OracleType' })) : [];

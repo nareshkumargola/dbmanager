@@ -1039,20 +1039,39 @@ export default function ConnectionDashboard() {
     try {
       setDbLoading(true);
       setError('');
-      const [objRes, statsRes] = await Promise.all([
+      // Each part loads on its own, so one slow or refused query does not blank the whole page
+      const [objResult, statsResult] = await Promise.allSettled([
         API.get(`/connections/${id}/objects?database=${encodeURIComponent(dbName)}&summary=true`),
         API.get(`/connections/${id}/stats?database=${encodeURIComponent(dbName)}`)
       ]);
-      setObjects(objRes.data);
-      setStats(statsRes.data.stats);
-      const initialTableOffset = objRes.data.tableOffset || objRes.data.result?.tableOffset || 0;
-      const initialTables = objRes.data.result?.tables || [];
-      setDatabaseTableOffset(initialTableOffset + initialTables.length);
-      setDatabaseTablesHasMore(objRes.data.tablesHasMore || objRes.data.result?.tablesHasMore || false);
+      const reasonOf = (result) => {
+        const err = result.reason;
+        if (err?.code === 'ECONNABORTED' || err?.response?.status === 504) return 'the server took too long to answer';
+        return err?.response?.data?.error || err?.response?.data?.message || err?.message || 'unknown error';
+      };
+      const problems = [];
+      if (objResult.status === 'fulfilled') {
+        const objRes = objResult.value;
+        setObjects(objRes.data);
+        const initialTableOffset = objRes.data.tableOffset || objRes.data.result?.tableOffset || 0;
+        const initialTables = objRes.data.result?.tables || [];
+        setDatabaseTableOffset(initialTableOffset + initialTables.length);
+        setDatabaseTablesHasMore(objRes.data.tablesHasMore || objRes.data.result?.tablesHasMore || false);
+      } else {
+        console.error('Failed to load database objects:', objResult.reason);
+        problems.push(`tables and objects (${reasonOf(objResult)})`);
+      }
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value.data.stats);
+      } else {
+        console.error('Failed to load database stats:', statsResult.reason);
+        problems.push(`overview numbers (${reasonOf(statsResult)})`);
+      }
+      if (problems.length) setError(`Could not load ${problems.join(' and ')}.`);
       await loadTableDetails(false, dbName);
     } catch (err) {
       console.error('Failed to select database:', err);
-      setError('Data load failed - check database connection');
+      setError(`Data load failed: ${err?.response?.data?.error || err?.response?.data?.message || err?.message || 'check the database connection'}`);
     } finally {
       setDbLoading(false);
     }

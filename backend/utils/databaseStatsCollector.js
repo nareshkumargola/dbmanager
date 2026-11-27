@@ -2,6 +2,8 @@
 // connections and triggers. Used by GET /connections/:id/stats and by the hourly history
 // snapshot, so both always count the same way.
 
+const { USER_SCHEMAS } = require('./pgCatalog');
+
 // Extras are best-effort: a missing privilege must not break the whole card row
 const tryNumber = async (read) => {
   try {
@@ -14,27 +16,27 @@ const tryNumber = async (read) => {
 
 const collectDatabaseStats = async (conn, type, database) => {
   if (type === 'mysql') {
-    const [size] = await conn.execute(`
-      SELECT
-        ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS sizeMB
-      FROM information_schema.tables
-      WHERE table_schema = ?
-    `, [database]);
-
-    const [tables] = await conn.execute(`
-      SELECT COUNT(*) as count
-      FROM information_schema.tables
-      WHERE table_schema = ?
-    `, [database]);
-
-    const [processes] = await conn.execute('SHOW PROCESSLIST');
+    // Each number on its own, so a slow size query or a missing privilege leaves the rest
+    const sizeMB = await tryNumber(async () => {
+      const [rows] = await conn.execute('SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS sizeMB FROM information_schema.tables WHERE table_schema = ?', [database]);
+      return rows[0]?.sizeMB ?? 0;
+    });
+    const totalTables = await tryNumber(async () => {
+      const [rows] = await conn.execute('SELECT COUNT(*) AS count FROM information_schema.tables WHERE table_schema = ?', [database]);
+      return rows[0]?.count;
+    });
+    // Threads connected to this database (the processlist shows other users' threads only with PROCESS)
+    const activeConnections = await tryNumber(async () => {
+      const [rows] = await conn.query('SHOW PROCESSLIST');
+      return rows.length;
+    });
 
     return {
       type: 'mysql',
       database,
-      sizeMB: size[0]?.sizeMB || 0,
-      totalTables: tables[0]?.count || 0,
-      activeConnections: processes.length,
+      sizeMB: sizeMB ?? 0,
+      totalTables: totalTables ?? 0,
+      activeConnections,
       triggers: await tryNumber(async () => {
         const [rows] = await conn.execute('SELECT COUNT(*) AS count FROM information_schema.triggers WHERE trigger_schema = ?', [database]);
         return rows[0]?.count;
@@ -47,47 +49,53 @@ const collectDatabaseStats = async (conn, type, database) => {
       `SELECT pg_size_pretty(pg_database_size($1)) AS size, pg_database_size($1) AS size_bytes`,
       [database]
     );
-    const tables = await conn.query(`
-      SELECT COUNT(*) FROM information_schema.tables
-      WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-        AND table_type IN ('BASE TABLE', 'VIEW')
-    `);
+    // Tables and views from pg_catalog: quick on big databases, and not limited by the login's privileges
+    const tableCount = await tryNumber(async () => (await conn.query(`
+      SELECT count(*) AS count FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${USER_SCHEMAS}`)).rows[0]?.count);
     return {
       type: 'postgresql',
       database,
       size: size.rows[0]?.size || '0 MB',
       sizeMB: Math.round((Number(size.rows[0]?.size_bytes || 0) / 1024 / 1024) * 100) / 100,
-      totalTables: parseInt(tables.rows[0]?.count || 0, 10),
+      totalTables: tableCount ?? 0,
       activeConnections: await tryNumber(async () => (await conn.query('SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = $1', [database])).rows[0]?.count),
       triggers: await tryNumber(async () => (await conn.query(`
-        SELECT COUNT(DISTINCT trigger_schema || '.' || trigger_name) AS count FROM information_schema.triggers
-        WHERE trigger_schema NOT IN ('pg_catalog', 'information_schema')
-      `)).rows[0]?.count),
+        SELECT count(*) AS count FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE NOT t.tgisinternal AND ${USER_SCHEMAS}`)).rows[0]?.count),
     };
   }
 
   if (type === 'mongodb') {
     const db = conn.db(database || 'test');
-    const dbStats = await db.stats();
+    // Without the dbStats privilege the collection count is still shown; size stays empty
+    const { databaseStats, listCollections } = require('./mongoCatalog');
+    const dbStats = await databaseStats(db);
+    // dbStats also counts MongoDB's own system.* collections; count the user's collections instead
+    const collectionCount = await tryNumber(async () => (await listCollections(db))
+      .filter((c) => c.type !== 'view' && !c.options?.viewOn && !c.name.startsWith('system.')).length);
     return {
       type: 'mongodb',
       database,
-      collections: dbStats.collections || 0,
-      totalTables: dbStats.collections || 0,
+      collections: collectionCount ?? dbStats.collections ?? 0,
+      totalTables: collectionCount ?? dbStats.collections ?? 0,
       documents: dbStats.objects,
-      sizeMB: (dbStats.dataSize / 1024 / 1024).toFixed(2),
+      sizeMB: Number.isFinite(dbStats.dataSize) ? (dbStats.dataSize / 1024 / 1024).toFixed(2) : undefined,
       // Needs the serverStatus privilege; left empty when the user lacks it
       activeConnections: await tryNumber(async () => (await db.admin().serverStatus()).connections?.current),
     };
   }
 
   if (type === 'oracle') {
-    const sizeResult = await conn.execute(`
-      SELECT ROUND(SUM(bytes) / 1024 / 1024, 2) AS SIZEMB FROM user_segments
-    `);
-    const tablesResult = await conn.execute(`
-      SELECT COUNT(*) AS COUNT FROM user_tables
-    `);
+    // Each number on its own, so a missing privilege leaves the rest
+    const sizeMB = await tryNumber(async () => {
+      const result = await conn.execute('SELECT ROUND(NVL(SUM(bytes), 0) / 1024 / 1024, 2) AS SIZEMB FROM user_segments');
+      return result.rows[0]?.SIZEMB ?? result.rows[0]?.sizemb;
+    });
+    const tableCount = await tryNumber(async () => {
+      const result = await conn.execute("SELECT COUNT(*) AS COUNT FROM user_tables WHERE table_name NOT LIKE 'BIN$%'");
+      return result.rows[0]?.COUNT ?? result.rows[0]?.count;
+    });
 
     let activeConnections = 1;
     try {
@@ -102,8 +110,8 @@ const collectDatabaseStats = async (conn, type, database) => {
     return {
       type: 'oracle',
       database,
-      sizeMB: sizeResult.rows[0]?.SIZEMB || sizeResult.rows[0]?.sizemb || 0,
-      totalTables: tablesResult.rows[0]?.COUNT || tablesResult.rows[0]?.count || 0,
+      sizeMB: sizeMB ?? 0,
+      totalTables: tableCount ?? 0,
       activeConnections,
       triggers: await tryNumber(async () => {
         const result = await conn.execute('SELECT COUNT(*) AS COUNT FROM user_triggers');
