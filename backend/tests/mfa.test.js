@@ -315,8 +315,9 @@ test('secrets and backup codes never reach the browser and are not stored readab
   ]);
   assert.ok(responses.includes('"enabled":true'));
   for (const field of ['backupCodes', 'lastUsedStep', 'lockedUntil', 'failedAttempts', 'pendingSecret']) {
-    assert.ok(!responses.includes(field), field + ' leaked');
+    assert.ok(!responses.includes(`"${field}"`), field + ' leaked');
   }
+  assert.ok(responses.includes('"backupCodesLeft":10'), 'admins see how many codes are left');
   assert.ok(!responses.includes('"secret"'));
 
   const stored = await User.findOne({ email: 'leak@test.local' }).select('+mfa.secret +mfa.backupCodes').lean();
@@ -354,4 +355,95 @@ test('repeated wrong passwords are blocked', async () => {
   for (let i = 0; i < 12; i += 1) statuses.push((await login('plain@test.local', 'wrong')).status);
   assert.equal(statuses.at(-1), 429);
   assert.ok(statuses.includes(401));
+});
+
+test('an admin can switch another user\'s MFA off and on', async () => {
+  await makeUser('switch-admin@test.local', 'admin');
+  const adminToken = (await login('switch-admin@test.local')).data.token;
+  await enableMfa('switch-user@test.local');
+  const target = await User.findOne({ email: 'switch-user@test.local' });
+  const url = `/api/users/${target._id}/mfa`;
+
+  // With MFA on, the password alone gives no session
+  assert.equal((await login('switch-user@test.local')).data.requiresMfa, true);
+
+  // Off: password only, the old secret and backup codes are gone
+  const off = await call('PUT', url, { enabled: false }, adminToken);
+  assert.equal(off.status, 200);
+  assert.equal(off.data.mfa, 'off');
+  const plain = await login('switch-user@test.local');
+  assert.ok(plain.data.token, 'signs in with the password only');
+  const stored = await User.findById(target._id).select('+mfa.secret +mfa.backupCodes').lean();
+  assert.equal(stored.mfa.secret, undefined);
+  assert.equal((stored.mfa.backupCodes || []).length, 0);
+
+  // On: required at the next sign-in, which starts with a QR code
+  const on = await call('PUT', url, { enabled: true }, adminToken);
+  assert.equal(on.status, 200);
+  assert.equal(on.data.mfa, 'pending');
+  const next = await login('switch-user@test.local');
+  assert.equal(next.data.requiresMfaSetup, true);
+  assert.equal(next.data.token, undefined, 'no session before the QR code is scanned');
+  const qr = await call('POST', '/api/auth/mfa/login-setup', { mfaToken: next.data.mfaToken });
+  assert.equal(qr.status, 200);
+  assert.match(qr.data.qrCode, /^data:image\/png/);
+
+  assert.equal(await AuditLog.countDocuments({ action: 'MFA_DISABLE', details: /Admin turned off MFA for: switch-user/ }), 1);
+  assert.equal(await AuditLog.countDocuments({ action: 'MFA_ENABLE', details: /Admin made MFA required for: switch-user/ }), 1);
+});
+
+test('only admins switch MFA, not for themselves, and only with true or false', async () => {
+  await makeUser('switch-admin2@test.local', 'admin');
+  await makeUser('switch-dev@test.local');
+  const victim = await makeUser('switch-victim@test.local', 'developer', false);
+  const adminToken = (await login('switch-admin2@test.local')).data.token;
+  const devToken = (await login('switch-dev@test.local')).data.token;
+  const self = await User.findOne({ email: 'switch-admin2@test.local' });
+
+  assert.equal((await call('PUT', `/api/users/${victim._id}/mfa`, { enabled: false }, devToken)).status, 403);
+  assert.equal((await call('PUT', `/api/users/${self._id}/mfa`, { enabled: false }, adminToken)).status, 400);
+  assert.equal((await call('PUT', `/api/users/${victim._id}/mfa`, { enabled: 'no' }, adminToken)).status, 400);
+  assert.equal((await User.findById(victim._id)).mfa.optedOut, false, 'nothing changed');
+});
+
+test('an admin can make new backup codes for a user, which replace the old ones', async () => {
+  const { backupCodes: oldCodes } = await enableMfa('codes-user@test.local');
+  await makeUser('codes-admin@test.local', 'admin');
+  const adminToken = (await login('codes-admin@test.local')).data.token;
+  const target = await User.findOne({ email: 'codes-user@test.local' });
+
+  const made = await call('POST', `/api/users/${target._id}/mfa/backup-codes`, { password: PASSWORD }, adminToken);
+  assert.equal(made.status, 200);
+  assert.equal(made.data.backupCodes.length, 10);
+  assert.notDeepEqual(made.data.backupCodes, oldCodes);
+
+  const first = await login('codes-user@test.local');
+  assert.equal((await call('POST', '/api/auth/mfa/verify', { mfaToken: first.data.mfaToken, code: oldCodes[0] })).status, 400, 'old codes stop working');
+  const second = await login('codes-user@test.local');
+  const used = await call('POST', '/api/auth/mfa/verify', { mfaToken: second.data.mfaToken, code: made.data.backupCodes[0] });
+  assert.equal(used.status, 200, 'a new code signs in');
+  assert.equal(await AuditLog.countDocuments({ action: 'MFA_BACKUP_CODES', details: /Admin created new MFA backup codes for: .*codes-user@test/ }), 1);
+
+  const list = (await call('GET', '/api/users', null, adminToken)).data.users;
+  assert.equal(list.find((u) => u.email === 'codes-user@test.local').mfa.backupCodesLeft, 9);
+});
+
+test('admin backup codes need the admin password, MFA set up, another user and an admin', async () => {
+  await enableMfa('codes-user2@test.local');
+  await makeUser('codes-admin2@test.local', 'admin');
+  const pending = await makeUser('codes-pending@test.local', 'developer', false);
+  await makeUser('codes-dev@test.local');
+  const adminToken = (await login('codes-admin2@test.local')).data.token;
+  const devToken = (await login('codes-dev@test.local')).data.token;
+  const target = await User.findOne({ email: 'codes-user2@test.local' }).select('+mfa.backupCodes');
+  const self = await User.findOne({ email: 'codes-admin2@test.local' });
+  const url = (id) => `/api/users/${id}/mfa/backup-codes`;
+
+  assert.equal((await call('POST', url(target._id), { password: 'wrong-password' }, adminToken)).status, 400);
+  assert.equal((await call('POST', url(target._id), {}, adminToken)).status, 400);
+  assert.equal((await call('POST', url(target._id), { password: PASSWORD }, devToken)).status, 403);
+  assert.equal((await call('POST', url(self._id), { password: PASSWORD }, adminToken)).status, 400);
+  assert.equal((await call('POST', url(pending._id), { password: PASSWORD }, adminToken)).status, 400);
+  const after = await User.findById(target._id).select('+mfa.backupCodes');
+  assert.deepEqual(after.mfa.backupCodes, target.mfa.backupCodes, 'nothing changed');
 });

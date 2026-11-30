@@ -261,3 +261,75 @@ html.dark .ap-dl-status.is-ok { color: #5eead4; }
 html.dark .ap-dl-status.is-bad { color: #fda4af; }
 html.dark .ap-dl-note { color: #fbbf24; }
 html.dark .ap-dl-actions { border-color: #1e293b; }
+
+/* ===== System Users & Roles: colour per role, access and action ===== */
+/* --t: main colour, --t-soft: tint behind it, --t-line: border, --t-text: readable text */
+.ap-users .tone-teal { --t: #0d9488; --t-soft: #f0fdfa; --t-line: #99f6e4; --t-text: #0f766e; }
+.ap-users .tone-violet { --t: #7c3aed; --t-soft: #f5f3ff; --t-line: #ddd6fe; --t-text: #6d28d9; }
+.ap-users .tone-amber { --t: #d97706; --t-soft: #fffbeb; --t-line: #fde68a; --t-text: #b45309; }
+.ap-users .tone-sky { --t: #0284c7; --t-soft: #f0f9ff; --t-line: #bae6fd; --t-text: #0369a1; }
+.ap-users .tone-rose { --t: #e11d48; --t-soft: #fff1f2; --t-line: #fecdd3; --t-text: #be123c; }
+.ap-users .tone-indigo { --t: #4f46e5; --t-soft: #eef2ff; --t-line: #c7d2fe; --t-text: #4338ca; }
+.ap-users .tone-emerald { --t: #059669; --t-soft: #ecfdf5; --t-line: #a7f3d0; --t-text: #047857; }
+
+.ap-users-badge { width: 46px; height: 46px; flex-shrink: 0; display: grid; place-items: center; border-radius: 14px; color: #fff; background: #0d9488; box-shadow: 0 10px 20px -10px rgba(13, 148, 136, 0.8); }
+
+/* Stat tiles: coloured bar on top, coloured icon, tinted when chosen */
+.ap-users .ap-stat { position: relative; overflow: hidden; border-top: 3px solid var(--t); }
+.ap-users .ap-stat-icon { color: #fff; background: var(--t); box-shadow: 0 8px 16px -10px var(--t); }
+.ap-users .ap-stat-value { color: var(--t-text); }
+.ap-users .ap-stat-label { color: #475569; font-weight: 600; }
+.ap-users button.ap-stat:hover { border-color: var(--t-line); border-top-color: var(--t); background: var(--t-soft); }
+.ap-users .ap-stat.is-active { border-color: var(--t); background: var(--t-soft); box-shadow: 0 0 0 3px color-mix(in srgb, var(--t) 18%, transparent); }
+
+/* Table */
+.ap-users .ap-table thead th { color: #0f766e; background: #f0fdfa; border-bottom-color: #ccfbf1; }
+.ap-users .ap-table tbody tr:hover > td { background: #f8fffe; }
+.ap-users .ap-table tbody tr:hover > td:first-child { box-shadow: inset 3px 0 0 #0d9488; }
+.ap-users .ap-avatar[class*='tone-'] { color: var(--t-text); background: var(--t-soft); border: 1px solid var(--t-line); }
+.ap-users .ap-avatar.tone-violet { color: #fff; background: var(--t); border-color: var(--t); }
+.ap-users .ap-tag[class*='tone-'] { color: var(--t-text) !important; background: var(--t-soft) !important; box-shadow: inset 0 0 0 1px var(--t-line); }
+.ap-users .ap-tag.is-warn { box-shadow: inset 0 0 0 1px #fde68a; }
+.ap-users .ap-tag.is-neutral { box-shadow: inset 0 0 0 1px #e2e8f0; }
+.ap-users .ap-role-select { color: var(--t-text); background-color: var(--t-soft); border-color: var(--t-line); }
+.ap-users .ap-meter span { background: var(--t, var(--ap-accent)); }
+.ap-conn-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: #0369a1; background: #f0f9ff; border: 1px solid #bae6fd; }
+.ap-conn-pill svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; }
+.ap-conn-pill.is-all { color: #6d28d9; background: #f5f3ff; border-color: #ddd6fe; }
+.ap-conn-pill.is-none { color: #64748b; background: #f8fafc; border-color: #e2e8f0; }
+.ap-seen { display: inline-flex; align-items: center; gap: 7px; }
+.ap-seen::before { content: ''; width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: #cbd5e1; }
+.ap-seen.is-fresh::before { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
+.ap-seen.is-recent::before { background: #f59e0b; }
+.ap-seen.is-old::before { background: #94a3b8; }
+
+/* Action buttons: always visible, each in its own colour, filled on hover */
+.ap-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.ap-act { width: 32px; height: 32px; flex-shrink: 0; display: inline-grid; place-items: center; border-radius: 9px; color: var(--t-text); background: var(--t-soft); border: 1px solid var(--t-line); transition: color 0.15s, background 0.15s, border-color 0.15s, transform 0.15s, box-shadow 0.15s; cursor: pointer; }
+.ap-act:hover { color: #fff; background: var(--t); border-color: var(--t); transform: translateY(-1px); box-shadow: 0 8px 14px -8px var(--t); }
+.ap-act:focus-visible { outline: 2px solid var(--t); outline-offset: 2px; }
+
+html.dark .ap-users .tone-teal { --t: #14b8a6; --t-soft: rgba(20, 184, 166, 0.14); --t-line: rgba(20, 184, 166, 0.35); --t-text: #5eead4; }
+html.dark .ap-users .tone-violet { --t: #8b5cf6; --t-soft: rgba(139, 92, 246, 0.16); --t-line: rgba(139, 92, 246, 0.4); --t-text: #c4b5fd; }
+html.dark .ap-users .tone-amber { --t: #f59e0b; --t-soft: rgba(245, 158, 11, 0.14); --t-line: rgba(245, 158, 11, 0.35); --t-text: #fcd34d; }
+html.dark .ap-users .tone-sky { --t: #0ea5e9; --t-soft: rgba(14, 165, 233, 0.14); --t-line: rgba(14, 165, 233, 0.35); --t-text: #7dd3fc; }
+html.dark .ap-users .tone-rose { --t: #f43f5e; --t-soft: rgba(244, 63, 94, 0.14); --t-line: rgba(244, 63, 94, 0.38); --t-text: #fda4af; }
+html.dark .ap-users .tone-indigo { --t: #6366f1; --t-soft: rgba(99, 102, 241, 0.16); --t-line: rgba(99, 102, 241, 0.4); --t-text: #a5b4fc; }
+html.dark .ap-users .tone-emerald { --t: #10b981; --t-soft: rgba(16, 185, 129, 0.14); --t-line: rgba(16, 185, 129, 0.35); --t-text: #6ee7b7; }
+html.dark .ap-users .ap-stat-icon:not(.is-danger) { color: #fff; background: var(--t); }
+html.dark .ap-users .ap-stat-label { color: #94a3b8; }
+html.dark .ap-users .ap-stat.is-active, html.dark .ap-users button.ap-stat:hover { background: var(--t-soft); }
+html.dark .ap-users .ap-table thead th { color: #5eead4; background: #0b1f1e; border-color: #134e4a; }
+html.dark .ap-users .ap-table tbody tr:hover > td { background: #0d1a24; }
+html.dark .ap-users .ap-avatar[class*='tone-'] { color: var(--t-text); background: var(--t-soft); }
+html.dark .ap-users .ap-avatar.tone-violet { color: #fff; background: var(--t); }
+html.dark .ap-users .ap-tag.is-warn { box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
+html.dark .ap-users .ap-tag.is-neutral { box-shadow: inset 0 0 0 1px #334155; }
+/* index.css forces every dark select to grey with !important, so this needs it too */
+html.dark .ap-users select.ap-role-select { color: var(--t-text) !important; background-color: var(--t-soft) !important; border-color: var(--t-line) !important; }
+html.dark .ap-users .ap-stat { border-top-color: var(--t); }
+html.dark .ap-users .ap-stat.is-active { border-color: var(--t); }
+html.dark .ap-conn-pill { color: #7dd3fc; background: rgba(14, 165, 233, 0.14); border-color: rgba(14, 165, 233, 0.35); }
+html.dark .ap-conn-pill.is-all { color: #c4b5fd; background: rgba(139, 92, 246, 0.16); border-color: rgba(139, 92, 246, 0.4); }
+html.dark .ap-conn-pill.is-none { color: #94a3b8; background: #1e293b; border-color: #334155; }
+html.dark .ap-users .ap-role-select option { color: #e2e8f0; background: #0f172a; }

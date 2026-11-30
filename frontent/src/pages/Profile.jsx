@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import Navbar from '../components/Navbar';
 import Toast from '../components/Toast';
 import MfaSettings from '../components/MfaSettings';
+import UserMfaSettings from '../components/UserMfaSettings';
 import useTheme from '../hooks/useTheme';
 import { FONT_SIZES, applyFontSize } from '../utils/fontSize';
 import './Profile.css';
@@ -534,6 +535,8 @@ export default function Profile() {
           <section id="pf-section-security" className="pf-section">
             {sectionHeading('security')}
             <div className="mb-5"><MfaSettings /></div>
+            {/* Admins also switch MFA for everyone else */}
+            {isAdmin && <div className="mb-5"><UserMfaSettings currentUserId={user?._id || user?.id} /></div>}
           <div className="grid gap-5 lg:grid-cols-5">
             <form onSubmit={handleChangePassword} className="pf-card p-5 sm:p-6 lg:col-span-3">
               <h3 className="pf-card-title">Change password</h3>

@@ -9,9 +9,17 @@ const PRIVATE_USER_FIELDS = '-password -passwordResetToken -passwordResetExpires
 // Saare users dekho — sirf admin
 exports.getAllUsers = async (req, res) => {
   try {
-    const users = await User.find()
-      .select(PRIVATE_USER_FIELDS)
-      .sort({ createdAt: -1 });
+    const found = await User.find()
+      .select(`${PRIVATE_USER_FIELDS} +mfa.backupCodes`)
+      .sort({ createdAt: -1 })
+      .lean();
+
+    // Send only how many backup codes are left, never the (hashed) codes themselves
+    const users = found.map((u) => {
+      if (!u.mfa) return u;
+      const { backupCodes, ...mfa } = u.mfa;
+      return { ...u, mfa: { ...mfa, backupCodesLeft: mfa.enabled ? (backupCodes || []).length : 0 } };
+    });
 
     res.status(200).json({ success: true, users });
   } catch (err) {

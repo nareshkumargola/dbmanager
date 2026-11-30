@@ -4,7 +4,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import './BackupCodes.css';
 
 // Shows new backup codes once, and only moves on after the person confirms they saved them
-export default function BackupCodes({ codes, doneLabel = 'Done', onDone }) {
+export default function BackupCodes({ codes, doneLabel = 'Done', onDone, confirmLabel = 'I have saved my backup codes' }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef(null);
@@ -43,7 +43,7 @@ export default function BackupCodes({ codes, doneLabel = 'Done', onDone }) {
       </div>
       <label className="mfa-codes-check">
         <input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
-        I have saved my backup codes
+        {confirmLabel}
       </label>
       <button type="button" className="mfa-codes-done" disabled={!saved} onClick={onDone}>{doneLabel}</button>
     </div>

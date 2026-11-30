@@ -242,6 +242,21 @@ export default function Dashboard() {
     }
   };
 
+  // Admin switch: off = password only; on = MFA required, set up at their next sign-in
+  const setUserMfa = async (id, name, turnOn) => {
+    const question = turnOn
+      ? `Turn on MFA for ${name}? At their next sign-in they must scan a QR code with an authenticator app before they get in.`
+      : `Turn off MFA for ${name}? They will sign in with only their password, and their authenticator codes and backup codes stop working.`;
+    if (!window.confirm(question)) return;
+    try {
+      const res = await API.put(`/users/${id}/mfa`, { enabled: turnOn });
+      showToast(res.data?.message || (turnOn ? `MFA turned on for ${name}.` : `MFA turned off for ${name}.`));
+      fetchUsers();
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Could not change MFA.', 'error');
+    }
+  };
+
   const handleOpenEditUser = (u) => {
     setEditUserModalUser(u);
     setEditForm({
@@ -2011,6 +2026,7 @@ export default function Dashboard() {
                 onDelete={deleteUserInDashboard}
                 onRoleChange={updateUserRoleInDashboard}
                 onResetMfa={resetUserMfa}
+                onSetMfa={setUserMfa}
                 onNotify={showToast}
               />
             )}

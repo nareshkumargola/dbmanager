@@ -280,6 +280,63 @@ exports.regenerateBackupCodes = async (req, res) => {
   }
 };
 
+// Admin switch for another user's MFA.
+// Off: the user signs in with only their password.
+// On: the user must set MFA up (scan a QR code) at their next sign-in; an admin cannot put
+// the authenticator on someone's phone, so "on" means "required".
+exports.adminSetMfa = async (req, res) => {
+  try {
+    if (req.params.id === req.user.id) {
+      return res.status(400).json({ message: 'Change your own MFA on your profile page.' });
+    }
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ message: 'Send enabled: true or false.' });
+    }
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ message: 'User not found!' });
+
+    if (req.body.enabled) {
+      if (user.mfa?.enabled) return res.status(200).json({ success: true, mfa: 'on', message: `MFA is already on for ${user.name}.` });
+      await User.updateOne({ _id: user._id }, { $set: { mfa: { enabled: false, optedOut: false } } });
+      await logAuditTrail(null, req.user.id, 'MFA_ENABLE', `Admin made MFA required for: ${user.name} (${user.email})`);
+      return res.status(200).json({ success: true, mfa: 'pending', message: `${user.name} will set up MFA at their next sign-in.` });
+    }
+
+    await User.updateOne({ _id: user._id }, { $set: { mfa: { enabled: false, optedOut: true } } });
+    await logAuditTrail(null, req.user.id, 'MFA_DISABLE', `Admin turned off MFA for: ${user.name} (${user.email})`);
+    return res.status(200).json({ success: true, mfa: 'off', message: `MFA is off for ${user.name}. They sign in with their password only.` });
+  } catch (err) {
+    return serverError(res, err);
+  }
+};
+
+// Admin makes a fresh set of backup codes for another user (for example someone who never
+// saved theirs). Old codes are stored hashed and can never be shown, so this replaces them.
+// The admin must type their own password, and the new codes are returned only this once.
+exports.adminRegenerateBackupCodes = async (req, res) => {
+  try {
+    if (req.params.id === req.user.id) {
+      return res.status(400).json({ message: 'Make your own backup codes on your profile page.' });
+    }
+    const admin = await User.findById(req.user.id);
+    if (!admin || !(await bcrypt.compare(String(req.body?.password ?? ''), admin.password))) {
+      return res.status(400).json({ message: 'Your password is incorrect.' });
+    }
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ message: 'User not found!' });
+    if (!user.mfa?.enabled) {
+      return res.status(400).json({ message: `${user.name} has not set up MFA yet, so there are no backup codes to replace.` });
+    }
+
+    const { codes, hashes } = createBackupCodes();
+    await User.updateOne({ _id: user._id }, { $set: { 'mfa.backupCodes': hashes } });
+    await logAuditTrail(null, req.user.id, 'MFA_BACKUP_CODES', `Admin created new MFA backup codes for: ${user.name} (${user.email})`);
+    return res.status(200).json({ success: true, backupCodes: codes });
+  } catch (err) {
+    return serverError(res, err);
+  }
+};
+
 // Admin recovery for someone who lost both their phone and backup codes
 exports.adminReset = async (req, res) => {
   try {
