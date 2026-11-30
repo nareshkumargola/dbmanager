@@ -27,7 +27,12 @@ const serverError = (res, err) => {
 // and signs the person out, which must not happen for a typo on the profile page.
 const failedCodeResponse = (res, check) => {
   if (check.locked) {
-    return res.status(429).json({ message: `Too many wrong codes. Please try again in ${LOCK_MINUTES} minutes.` });
+    // Say how long is left, and that even a correct code (or backup code) waits until then
+    const minutes = check.until ? Math.max(1, Math.ceil((new Date(check.until) - Date.now()) / 60000)) : LOCK_MINUTES;
+    return res.status(429).json({
+      message: `Too many wrong codes, so sign-in is paused for ${minutes} more minute${minutes === 1 ? '' : 's'}. Until then every code is refused, even a correct one or a backup code.`,
+      lockedMinutes: minutes,
+    });
   }
   return res.status(400).json({ message: 'That code is not valid. Please check it and try again.' });
 };
@@ -35,7 +40,7 @@ const failedCodeResponse = (res, check) => {
 // Checks an authenticator or backup code. The database updates are conditional, so one code
 // cannot be accepted twice, even by two requests arriving at the same time.
 const checkCode = async (user, rawCode) => {
-  if (user.mfa?.lockedUntil && user.mfa.lockedUntil > new Date()) return { ok: false, locked: true };
+  if (user.mfa?.lockedUntil && user.mfa.lockedUntil > new Date()) return { ok: false, locked: true, until: user.mfa.lockedUntil };
 
   const code = normalizeCode(rawCode);
   const clearFailures = { 'mfa.failedAttempts': 0, 'mfa.lockedUntil': null };
@@ -67,11 +72,12 @@ const checkCode = async (user, rawCode) => {
   await logAuditTrail(null, user._id, 'MFA_FAILED', `Wrong MFA code entered for: ${user.email}`);
 
   if (updated.mfa.failedAttempts >= MAX_FAILED_ATTEMPTS) {
+    const until = new Date(Date.now() + LOCK_MINUTES * 60 * 1000);
     await User.updateOne(
       { _id: user._id },
-      { $set: { 'mfa.failedAttempts': 0, 'mfa.lockedUntil': new Date(Date.now() + LOCK_MINUTES * 60 * 1000) } }
+      { $set: { 'mfa.failedAttempts': 0, 'mfa.lockedUntil': until } }
     );
-    return { ok: false, locked: true };
+    return { ok: false, locked: true, until };
   }
   return { ok: false, locked: false };
 };

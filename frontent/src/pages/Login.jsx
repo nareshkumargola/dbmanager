@@ -582,6 +582,19 @@ export default function Login() {
                 Back to sign in
               </button>
             </div>
+
+            {/* Way out for someone who removed the app entry and has no working backup code */}
+            <details className="mt-5 text-[13px] login-muted">
+              <summary className="cursor-pointer font-medium login-link">Lost your authenticator app and backup codes?</summary>
+              <p className="mt-2 leading-relaxed">
+                Ask an administrator to open <b>System Users &amp; Roles</b> and choose <b>Reset MFA</b> on your account.
+                Sign in again afterwards: after your password you will see a new QR code to scan, and new backup codes to save.
+              </p>
+              <p className="mt-2 leading-relaxed">
+                After 5 wrong codes sign-in pauses for 15 minutes, and during that time even a correct backup code is refused.
+                Backup codes from an earlier MFA setup no longer work.
+              </p>
+            </details>
           </form>
         </div>
       )}

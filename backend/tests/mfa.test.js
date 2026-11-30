@@ -264,7 +264,10 @@ test('five wrong codes lock the account, even for the right code', async () => {
   assert.deepEqual(statuses, [400, 400, 400, 400, 429]);
   const right = await call('POST', '/api/auth/mfa/verify', { mfaToken, code: await generate({ secret }) });
   assert.equal(right.status, 429);
-  assert.ok(right.data.message.includes('15 minutes'));
+  // The message says how long is left and that even a correct code waits
+  assert.ok(/15 more minutes/.test(right.data.message), right.data.message);
+  assert.ok(right.data.message.includes('even a correct one or a backup code'));
+  assert.equal(right.data.lockedMinutes, 15);
 });
 
 test('an expired or forged temporary token is rejected', async () => {

@@ -232,7 +232,7 @@ export default function Dashboard() {
   };
 
   const resetUserMfa = async (id, name) => {
-    if (!window.confirm(`Reset MFA for ${name}? They will be able to sign in with only their password until they turn it on again.`)) return;
+    if (!window.confirm(`Reset MFA for ${name}? Their current authenticator entry and backup codes stop working. At their next sign-in they enter their password and then scan a new QR code.`)) return;
     try {
       await API.delete(`/users/${id}/mfa`);
       showToast(`MFA was reset for ${name}.`);

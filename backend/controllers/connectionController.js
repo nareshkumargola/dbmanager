@@ -411,26 +411,13 @@ exports.getDatabaseObjects = async (req, res) => {
       collections: []
     };
 
+    // MySQL, PostgreSQL and Oracle return the counts with their summary below; only MongoDB needs it here
     let totalTables = null;
-    if (summaryOnly) {
+    if (summaryOnly && type === 'mongodb') {
       try {
-        if (type === 'mysql') {
-          const [countRows] = await conn.execute(
-            database
-              ? `SELECT COUNT(*) AS totalTables FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE'`
-              : `SELECT COUNT(*) AS totalTables FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') AND table_type = 'BASE TABLE'`,
-            database ? [database] : []
-          );
-          totalTables = Number(countRows[0]?.totalTables || 0);
-        } else if (type === 'postgresql') {
-          totalTables = (await pgCatalog.objectCounts(conn)).totalTables;
-        } else if (type === 'mongodb') {
-          // Collections only: views and MongoDB's own system.* collections are not counted
-          const collections = await mongoCatalog.listCollections(conn.db(database || 'test'));
-          totalTables = collections.filter((c) => c.type !== 'view' && !c.options?.viewOn && !c.name.startsWith('system.')).length;
-        } else if (type === 'oracle') {
-          totalTables = (await oracleCatalog.objectCounts(conn)).totalTables;
-        }
+        // Collections only: views and MongoDB's own system.* collections are not counted
+        const collections = await mongoCatalog.listCollections(conn.db(database || 'test'));
+        totalTables = collections.filter((c) => c.type !== 'view' && !c.options?.viewOn && !c.name.startsWith('system.')).length;
       } catch (countError) {
         console.warn('Failed to count total tables:', countError.message);
       }
@@ -1246,7 +1233,25 @@ exports.runQuery = async (req, res) => {
     } catch (e) {
       console.error('History save error:', e.message);
     }
-    res.status(400).json({ message: err.message || 'Query execution failed', error: err.message || 'Query execution failed' });
+    // PostgreSQL: a table or column typed without quotes whose real name has capital letters
+    let suggestion = null;
+    if (['42P01', '42703'].includes(err.code)) {
+      try {
+        const connection = await Connection.findById(req.params.id);
+        if (connection?.type === 'postgresql') {
+          const database = req.body?.database || req.query?.database || connection.database;
+          const { conn } = await getConnection(connection, database);
+          suggestion = await pgCatalog.caseSuggestion(conn, sanitizeQuery(req.body.query || ''), err);
+        }
+      } catch (hintErr) {
+        console.warn('Could not look up a name suggestion:', hintErr.message);
+      }
+    }
+    res.status(400).json({
+      message: err.message || 'Query execution failed',
+      error: err.message || 'Query execution failed',
+      ...(suggestion ? { hint: suggestion.hint, suggestedQuery: suggestion.suggestedQuery } : {}),
+    });
   }
 };
 

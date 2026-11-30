@@ -267,6 +267,8 @@ export default function ConnectionDashboard() {
   const queryLoading = activeQueryTab.loading;
   const queryError = activeQueryTab.error;
   const queryMsg = activeQueryTab.msg;
+  // A corrected query the server suggested for the last error (PostgreSQL names that need quotes)
+  const queryFix = activeQueryTab.fix || null;
 
   useEffect(() => {
     [queryTabsScrollRef.current, fullscreenQueryTabsScrollRef.current].forEach(container => {
@@ -291,6 +293,9 @@ export default function ConnectionDashboard() {
   };
   const setQueryError = (val) => {
     setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, error: typeof val === 'function' ? val(t.error) : val } : t));
+  };
+  const setQueryFix = (val) => {
+    setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, fix: val } : t));
   };
   const setQueryMsg = (val) => {
     setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, msg: typeof val === 'function' ? val(t.msg) : val } : t));
@@ -1021,6 +1026,7 @@ export default function ConnectionDashboard() {
     };
   }, [id]);
 
+  const switchSeqRef = useRef(0);
   async function selectDatabase(dbName) {
     if (!dbName) return;
     setActiveDb(dbName);
@@ -1036,19 +1042,33 @@ export default function ConnectionDashboard() {
     setDatabaseTableOffset(0);
     setDatabaseTablesHasMore(false);
 
+    // Only the latest switch may update the page, so a slow answer for an earlier database is dropped
+    switchSeqRef.current += 1;
+    const switchId = switchSeqRef.current;
+    const isLatest = () => switchId === switchSeqRef.current;
+    const reasonOf = (result) => {
+      const err = result.reason;
+      if (err?.code === 'ECONNABORTED' || err?.response?.status === 504) return 'the server took too long to answer';
+      return err?.response?.data?.error || err?.response?.data?.message || err?.message || 'unknown error';
+    };
+
     try {
       setDbLoading(true);
       setError('');
-      // Each part loads on its own, so one slow or refused query does not blank the whole page
-      const [objResult, statsResult] = await Promise.allSettled([
+      // The overview numbers belong to the old database until the new ones arrive
+      setStats(null);
+      // The overview numbers fill in on their own; the page opens as soon as the object list is here
+      API.get(`/connections/${id}/stats?database=${encodeURIComponent(dbName)}`)
+        .then((res) => { if (isLatest()) setStats(res.data.stats); })
+        .catch((err) => {
+          console.error('Failed to load database stats:', err);
+          if (isLatest()) setError((prev) => `${prev ? `${prev} ` : ''}Could not load overview numbers (${reasonOf({ reason: err })}).`);
+        });
+
+      const [objResult] = await Promise.allSettled([
         API.get(`/connections/${id}/objects?database=${encodeURIComponent(dbName)}&summary=true`),
-        API.get(`/connections/${id}/stats?database=${encodeURIComponent(dbName)}`)
       ]);
-      const reasonOf = (result) => {
-        const err = result.reason;
-        if (err?.code === 'ECONNABORTED' || err?.response?.status === 504) return 'the server took too long to answer';
-        return err?.response?.data?.error || err?.response?.data?.message || err?.message || 'unknown error';
-      };
+      if (!isLatest()) return;
       const problems = [];
       if (objResult.status === 'fulfilled') {
         const objRes = objResult.value;
@@ -1061,19 +1081,14 @@ export default function ConnectionDashboard() {
         console.error('Failed to load database objects:', objResult.reason);
         problems.push(`tables and objects (${reasonOf(objResult)})`);
       }
-      if (statsResult.status === 'fulfilled') {
-        setStats(statsResult.value.data.stats);
-      } else {
-        console.error('Failed to load database stats:', statsResult.reason);
-        problems.push(`overview numbers (${reasonOf(statsResult)})`);
-      }
-      if (problems.length) setError(`Could not load ${problems.join(' and ')}.`);
-      await loadTableDetails(false, dbName);
+      if (problems.length) setError((prev) => `${prev ? `${prev} ` : ''}Could not load ${problems.join(' and ')}.`);
+      // The largest-tables list has its own loading state and does not hold the page
+      loadTableDetails(false, dbName);
     } catch (err) {
       console.error('Failed to select database:', err);
-      setError(`Data load failed: ${err?.response?.data?.error || err?.response?.data?.message || err?.message || 'check the database connection'}`);
+      if (isLatest()) setError(`Data load failed: ${err?.response?.data?.error || err?.response?.data?.message || err?.message || 'check the database connection'}`);
     } finally {
-      setDbLoading(false);
+      if (isLatest()) setDbLoading(false);
     }
   };
 
@@ -1157,14 +1172,20 @@ export default function ConnectionDashboard() {
     }
   };
 
+  // A new database always loads its list; "load more" waits for the current one.
+  // Only the latest request may fill the list, so a slow answer for an earlier database is dropped.
+  const tableDetailsSeqRef = useRef(0);
   const loadTableDetails = async (append = false, databaseName = activeDb) => {
-    if (!databaseName || tableDetailsLoading) return;
+    if (!databaseName || (append && tableDetailsLoading)) return;
+    tableDetailsSeqRef.current += 1;
+    const requestId = tableDetailsSeqRef.current;
     const offset = append ? tableDetailsOffset : 0;
     setTableDetailsLoading(true);
     try {
       const res = await API.get(
         `/monitor/${id}/tables?limit=50&offset=${offset}&database=${encodeURIComponent(databaseName)}`
       );
+      if (requestId !== tableDetailsSeqRef.current) return;
       const loadedTables = res.data.tables || [];
       setTableDetails(prev => append ? [...prev, ...loadedTables] : loadedTables);
       setTableDetailsOffset(offset + loadedTables.length);
@@ -1172,7 +1193,7 @@ export default function ConnectionDashboard() {
     } catch {
       console.log('Table details not available');
     } finally {
-      setTableDetailsLoading(false);
+      if (requestId === tableDetailsSeqRef.current) setTableDetailsLoading(false);
     }
   };
 
@@ -1205,14 +1226,32 @@ export default function ConnectionDashboard() {
   }, [location.key, location.search, loading, activeDb, database, id, fetchTableData]);
 
   // Row Action Operations (Copy, Edit, Insert, Delete, Open in Editor)
+  // Names in generated SQL, quoted the way each engine expects:
+  // MySQL (and the Mongo helpers) use backticks; PostgreSQL and Oracle use double quotes,
+  // which also keep capital letters (scheme."GroupResult" rather than scheme.groupresult).
+  const qIdent = (name) => (dbType === 'postgresql' || dbType === 'oracle'
+    ? `"${String(name).replace(/"/g, '""')}"`
+    : `\`${String(name).replace(/`/g, '``')}\``);
+  // "schema.table" from the sidebar becomes "schema"."table"
+  const qTable = (name) => {
+    const text = String(name);
+    const dot = text.indexOf('.');
+    if ((dbType === 'postgresql' || dbType === 'oracle') && dot > 0) return `${qIdent(text.slice(0, dot))}.${qIdent(text.slice(dot + 1))}`;
+    return qIdent(text);
+  };
+  // MySQL names the database too; the others use the current database
+  const qFullTable = (name) => (dbType === 'mysql' && (activeDb || connectionDetails?.database)
+    ? `${qIdent(activeDb || connectionDetails?.database)}.${qIdent(name)}`
+    : qTable(name));
+
   const buildRowWhereClause = (row) => {
     if (!row || typeof row !== 'object') return '1=1';
     const keys = Object.keys(row);
     const pkKey = keys.find(k => k.toLowerCase() === 'id' || k.toLowerCase() === '_id');
     if (pkKey && row[pkKey] !== undefined && row[pkKey] !== null) {
       const val = row[pkKey];
-      if (typeof val === 'number') return `\`${pkKey}\` = ${val}`;
-      return `\`${pkKey}\` = '${String(val).replace(/'/g, "''")}'`;
+      if (typeof val === 'number') return `${qIdent(pkKey)} = ${val}`;
+      return `${qIdent(pkKey)} = '${String(val).replace(/'/g, "''")}'`;
     }
 
     const conditions = [];
@@ -1220,9 +1259,9 @@ export default function ConnectionDashboard() {
       const val = row[k];
       if (val !== null && val !== undefined && typeof val !== 'object') {
         if (typeof val === 'number') {
-          conditions.push(`\`${k}\` = ${val}`);
+          conditions.push(`${qIdent(k)} = ${val}`);
         } else {
-          conditions.push(`\`${k}\` = '${String(val).replace(/'/g, "''")}'`);
+          conditions.push(`${qIdent(k)} = '${String(val).replace(/'/g, "''")}'`);
         }
       }
     });
@@ -1253,14 +1292,14 @@ export default function ConnectionDashboard() {
       const setClauses = [];
       Object.entries(data).forEach(([k, v]) => {
         if (v === null || v === undefined || v === '') {
-          setClauses.push(`\`${k}\` = NULL`);
+          setClauses.push(`${qIdent(k)} = NULL`);
         } else if (typeof v === 'number' || (!isNaN(v) && v !== '' && typeof original[k] === 'number')) {
-          setClauses.push(`\`${k}\` = ${v}`);
+          setClauses.push(`${qIdent(k)} = ${v}`);
         } else {
-          setClauses.push(`\`${k}\` = '${String(v).replace(/'/g, "''")}'`);
+          setClauses.push(`${qIdent(k)} = '${String(v).replace(/'/g, "''")}'`);
         }
       });
-      return `UPDATE \`${activeDb || connectionDetails?.database}\`.\`${selectedTable}\`\nSET ${setClauses.join(', ')}\nWHERE ${whereClause};`;
+      return `UPDATE ${qFullTable(selectedTable)}\nSET ${setClauses.join(', ')}\nWHERE ${whereClause};`;
     }
   };
 
@@ -1277,7 +1316,7 @@ export default function ConnectionDashboard() {
       const vals = [];
       Object.entries(data).forEach(([k, v]) => {
         if (v !== '' && v !== null && v !== undefined) {
-          cols.push(`\`${k}\``);
+          cols.push(`${qIdent(k)}`);
           if (typeof v === 'number' || (!isNaN(v) && v !== '')) {
             vals.push(v);
           } else {
@@ -1285,7 +1324,7 @@ export default function ConnectionDashboard() {
           }
         }
       });
-      return `INSERT INTO \`${activeDb || connectionDetails?.database}\`.\`${selectedTable}\` (${cols.join(', ')})\nVALUES (${vals.join(', ')});`;
+      return `INSERT INTO ${qFullTable(selectedTable)} (${cols.join(', ')})\nVALUES (${vals.join(', ')});`;
     }
   };
 
@@ -1295,7 +1334,7 @@ export default function ConnectionDashboard() {
     if (dbType === 'mongodb') {
       return `db.${selectedTable}.deleteOne({\n  ${whereClause.replace(/`/g, '"')}\n});`;
     } else {
-      return `DELETE FROM \`${activeDb || connectionDetails?.database}\`.\`${selectedTable}\`\nWHERE ${whereClause};`;
+      return `DELETE FROM ${qFullTable(selectedTable)}\nWHERE ${whereClause};`;
     }
   };
 
@@ -1451,7 +1490,7 @@ export default function ConnectionDashboard() {
     if (dbType === 'mongodb') {
       editorQuery = `// Query for collection ${selectedTable}\ndb.${selectedTable}.find({ ${whereClause.replace(/`/g, '"')} });`;
     } else {
-      editorQuery = `-- Query for table ${selectedTable}\nSELECT * FROM \`${activeDb || connectionDetails?.database}\`.\`${selectedTable}\` WHERE ${whereClause};`;
+      editorQuery = `-- Query for table ${selectedTable}\nSELECT * FROM ${qFullTable(selectedTable)} WHERE ${whereClause};`;
     }
 
     setQueryTabs(prev => prev.map(tab => {
@@ -1724,12 +1763,14 @@ export default function ConnectionDashboard() {
     }
   };
 
-  const runQuery = async (forceRunAll = false) => {
-    let queryToRun = query;
+  const runQuery = async (forceRunAll = false, overrideQuery = null) => {
+    let queryToRun = typeof overrideQuery === 'string' ? overrideQuery : query;
     let isSelection = false;
 
     // Check if fullscreen editor is open and has selection
-    if (!forceRunAll && isQueryMaximized && fullscreenTextareaRef.current) {
+    if (typeof overrideQuery === 'string') {
+      // Run exactly the given text
+    } else if (!forceRunAll && isQueryMaximized && fullscreenTextareaRef.current) {
       const start = fullscreenTextareaRef.current.selectionStart;
       const end = fullscreenTextareaRef.current.selectionEnd;
       const selectedText = query.substring(start, end).trim();
@@ -1767,6 +1808,7 @@ export default function ConnectionDashboard() {
 
     setQueryLoading(true);
     setQueryError('');
+    setQueryFix(null);
     setQueryMsg('');
     setQueryResults([]);
     setQueryColumns([]);
@@ -1813,9 +1855,20 @@ export default function ConnectionDashboard() {
         err.message ||
         'Query failed!'
       );
+      if (err.response?.data?.hint || err.response?.data?.suggestedQuery) {
+        setQueryFix({ hint: err.response.data.hint, suggestedQuery: err.response.data.suggestedQuery || null, original: queryToRun, isSelection });
+      }
     } finally {
       setQueryLoading(false);
     }
+  };
+
+  // Puts the corrected text in the editor (or just runs it, for a selection) and runs it
+  const applyQueryFix = () => {
+    if (!queryFix?.suggestedQuery) return;
+    if (!queryFix.isSelection) setQuery(queryFix.suggestedQuery);
+    else setQuery((current) => current.replace(queryFix.original, queryFix.suggestedQuery));
+    runQuery(true, queryFix.suggestedQuery);
   };
 
   const handleScroll = (e) => {
@@ -2047,17 +2100,6 @@ export default function ConnectionDashboard() {
     return !!user.permissions[permKey];
   };
 
-  const defaultMockLargestTables = useMemo(
-    () => [
-      { table: 'cases', rows: 20, sizeMB: 0.16, sizeFormatted: '0.16 MB', percentage: 100 },
-      { table: 'audit_logs', rows: 504, sizeMB: 0.11, sizeFormatted: '0.11 MB', percentage: 69 },
-      { table: 'tasks', rows: 0, sizeMB: 0.09, sizeFormatted: '0.09 MB', percentage: 56 },
-      { table: 'case_assignment_history', rows: 8, sizeMB: 0.08, sizeFormatted: '0.08 MB', percentage: 50 },
-      { table: 'ptp', rows: 5, sizeMB: 0.08, sizeFormatted: '0.08 MB', percentage: 50 },
-    ],
-    []
-  );
-
   const displayedLargestTables = useMemo(() => {
     let list;
     const metaList = getTablesWithMetadata();
@@ -2090,7 +2132,8 @@ export default function ConnectionDashboard() {
         sizeFormatted: '0.00 MB',
       }));
     } else {
-      list = defaultMockLargestTables;
+      // No made-up rows: an empty database shows an empty list
+      list = [];
     }
 
     if (tableSearchQuery.trim()) {
@@ -2113,7 +2156,7 @@ export default function ConnectionDashboard() {
       ...t,
       percentage: Math.max(12, Math.min(100, Math.round(((t.sizeMB || 0) / maxVal) * 100))),
     }));
-  }, [tableDetails, tables, objects, defaultMockLargestTables, tableSearchQuery, tableSortOrder]);
+  }, [tableDetails, tables, objects, tableSearchQuery, tableSortOrder]);
 
   const refreshDatabases = async () => {
     try {
@@ -2261,9 +2304,9 @@ export default function ConnectionDashboard() {
   // Ready-made "first 100 rows" query for a table, in the right dialect
   const buildPreviewQuery = (tableName) => {
     if (dbType === 'mongodb') return `db.${tableName}.find({}).limit(100)`;
-    if (dbType === 'oracle') return `SELECT * FROM ${tableName} FETCH FIRST 100 ROWS ONLY`;
-    if (dbType === 'postgresql') return `SELECT * FROM "${tableName}" LIMIT 100;`;
-    return `SELECT * FROM \`${tableName}\` LIMIT 100;`;
+    // ROWNUM also works on Oracle 11g
+    if (dbType === 'oracle') return `SELECT * FROM ${qTable(tableName)} WHERE ROWNUM <= 100`;
+    return `SELECT * FROM ${qTable(tableName)} LIMIT 100;`;
   };
 
   // Shared pager: First / Prev / page numbers / Next / Last
@@ -2321,7 +2364,22 @@ export default function ConnectionDashboard() {
   const renderQueryOutput = () => (
     <>
                     {queryError && (
-                      <div className="mb-4 bg-red-50 text-red-600 text-sm px-4 py-3 rounded-xl border border-red-200">❌ {queryError}</div>
+                      <div className="mb-4 bg-red-50 text-red-600 text-sm px-4 py-3 rounded-xl border border-red-200">
+                        <div>❌ {queryError}</div>
+                        {queryFix && (
+                          <div className="cd-qfix">
+                            {queryFix.hint && <p className="cd-qfix-hint">💡 {queryFix.hint}</p>}
+                            {queryFix.suggestedQuery && (
+                              <>
+                                <pre className="cd-qfix-code">{queryFix.suggestedQuery}</pre>
+                                <button type="button" className="cd-qfix-btn" onClick={applyQueryFix} disabled={queryLoading}>
+                                  Use this query and run
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
                     {queryMsg && !queryError && (
                       <div className={`mb-4 text-sm px-4 py-3 rounded-xl border flex items-center gap-2 font-medium ${queryMsg.includes('0 rows') || queryMsg.includes('No data')
@@ -3021,7 +3079,11 @@ export default function ConnectionDashboard() {
                         </div>
                         <div className="cd-overview-stat-content">
                           <p className="text-xs font-medium text-slate-500">Database Size</p>
-                          <h3 className="text-2xl font-black text-slate-900 tracking-tight leading-tight mt-0.5">
+                          <h3
+                            className="text-2xl font-black text-slate-900 tracking-tight leading-tight mt-0.5"
+                            title={stats?.sizeEstimated ? 'Estimated from table statistics; the exact size is measured in the background and shown next time' : undefined}
+                          >
+                            {stats?.sizeEstimated && <span className="text-slate-400 font-bold mr-0.5">≈</span>}
                             {stats?.sizeMB !== undefined && stats?.sizeMB !== null
                               ? (Number(stats.sizeMB) >= 1024 ? `${(Number(stats.sizeMB) / 1024).toFixed(2)} GB` : `${Number(stats.sizeMB).toFixed(2)} MB`)
                               : (stats?.size || '—')}
@@ -3341,6 +3403,13 @@ export default function ConnectionDashboard() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-gray-100 font-medium">
+                            {displayedLargestTables.length === 0 && (
+                              <tr>
+                                <td colSpan={6} className="px-3.5 py-8 text-center text-slate-400 text-xs">
+                                  {tableDetailsLoading ? 'Loading the largest tables...' : 'No tables in this database.'}
+                                </td>
+                              </tr>
+                            )}
                             {displayedLargestTables.slice(0, 5).map((t, idx) => (
                               <tr key={idx} className="hover:bg-slate-50/80 transition">
                                 {/* # */}
@@ -3424,7 +3493,7 @@ export default function ConnectionDashboard() {
                       {/* Footer / Pagination (Matching media_1793250600314_2d11b859.png) */}
                       <div className="flex items-center justify-between pt-4 mt-2 border-t border-gray-100 text-xs">
                         <span className="text-slate-400 text-xs">
-                          Showing 1 to {Math.min(5, displayedLargestTables.length)} of {Math.min(5, displayedLargestTables.length)} tables
+                          Showing {displayedLargestTables.length ? 1 : 0} to {Math.min(5, displayedLargestTables.length)} of {Math.min(5, displayedLargestTables.length)} tables
                         </span>
 
                         <div className="flex items-center gap-2">
@@ -3823,7 +3892,7 @@ export default function ConnectionDashboard() {
                                           <button
                                             type="button"
                                             onClick={() => {
-                                              const runViewSql = dbType === 'mongodb' ? `db.${v.name}.find()` : `SELECT * FROM \`${v.name}\` LIMIT 100;`;
+                                              const runViewSql = dbType === 'mongodb' ? `db.${v.name}.find()` : buildPreviewQuery(v.name);
                                               openInNewQueryTab(runViewSql, `View: ${v.name}`);
                                             }}
                                             className="px-3 py-1.5 bg-[#0d9da4] hover:bg-[#0b8a90] text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1"
@@ -4187,7 +4256,7 @@ export default function ConnectionDashboard() {
                                                     <button
                                                       type="button"
                                                       onClick={() => {
-                                                        const explainSql = dbType === 'mongodb' ? `db.${tableNameGroup}.getIndexes()` : `EXPLAIN SELECT * FROM \`${tableNameGroup}\`;`;
+                                                        const explainSql = dbType === 'mongodb' ? `db.${tableNameGroup}.getIndexes()` : dbType === 'oracle' ? `EXPLAIN PLAN FOR SELECT * FROM ${qTable(tableNameGroup)}` : `EXPLAIN SELECT * FROM ${qTable(tableNameGroup)};`;
                                                         openInNewQueryTab(explainSql, `Idx: ${tableNameGroup}`);
                                                       }}
                                                       className="px-2.5 py-1 bg-[#0d9da4] hover:bg-[#0b8a90] text-white text-xs font-bold rounded-md transition cursor-pointer flex items-center gap-1"

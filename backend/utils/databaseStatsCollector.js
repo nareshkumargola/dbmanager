@@ -45,10 +45,10 @@ const collectDatabaseStats = async (conn, type, database) => {
   }
 
   if (type === 'postgresql') {
-    const size = await conn.query(
-      `SELECT pg_size_pretty(pg_database_size($1)) AS size, pg_database_size($1) AS size_bytes`,
-      [database]
-    );
+    // Instant size from statistics on the first look, the exact size once it has been measured
+    const { databaseSize } = require('./pgCatalog');
+    const { formatBytes } = require('../services/changeLog/common');
+    const measured = await databaseSize(conn, database);
     // Tables and views from pg_catalog: quick on big databases, and not limited by the login's privileges
     const tableCount = await tryNumber(async () => (await conn.query(`
       SELECT count(*) AS count FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -56,8 +56,9 @@ const collectDatabaseStats = async (conn, type, database) => {
     return {
       type: 'postgresql',
       database,
-      size: size.rows[0]?.size || '0 MB',
-      sizeMB: Math.round((Number(size.rows[0]?.size_bytes || 0) / 1024 / 1024) * 100) / 100,
+      size: formatBytes(measured.bytes),
+      sizeMB: Math.round((measured.bytes / 1024 / 1024) * 100) / 100,
+      sizeEstimated: !measured.exact,
       totalTables: tableCount ?? 0,
       activeConnections: await tryNumber(async () => (await conn.query('SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = $1', [database])).rows[0]?.count),
       triggers: await tryNumber(async () => (await conn.query(`
