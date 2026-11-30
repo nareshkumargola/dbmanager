@@ -22,6 +22,7 @@ router.get('/:id/table/:tableName', protect, checkPermission('query'), connectio
 router.post('/:id/query', protect, checkPermission('query'), connectionController.runQuery);
 router.get('/:id/stats', protect, checkPermission('query'), connectionController.getDatabaseStats);
 router.get('/:id/databases', protect, checkPermission('query'), connectionController.getDatabases);
+router.get('/:id/size', protect, connectionController.getConnectionSize);
 
 // Sharing operations
 router.get('/:id/share', protect, checkPermission('connections'), connectionController.getShareInfo);

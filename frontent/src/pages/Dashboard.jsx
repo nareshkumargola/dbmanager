@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -8,13 +8,32 @@ import ConnectionSchemaSelector from '../components/ConnectionSchemaSelector';
 import Toast from '../components/Toast';
 import AnimatedHero from '../components/AnimatedHero';
 import AppNavbar from '../components/AppNavbar';
-import ConnectionPager from '../components/ConnectionPager';
+import AppSidebar from '../components/AppSidebar';
+import ConnectionPager, { RowsPerPage } from '../components/ConnectionPager';
 import useConnectionAlerts from '../hooks/useConnectionAlerts';
 import { CLOUD_PROVIDERS } from '../utils/cloudProviders';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import './Dashboard.css';
 
-const CONNECTIONS_PER_PAGE = 10;
+// Rows per page in the connections table; the choice is remembered in this browser
+const CONNECTION_PAGE_SIZES = [10, 25, 50, 100];
+const CONNECTION_PAGE_SIZE_KEY = 'dashConnectionsPerPage';
+const readConnectionPageSize = () => {
+  try {
+    const saved = Number(localStorage.getItem(CONNECTION_PAGE_SIZE_KEY));
+    return CONNECTION_PAGE_SIZES.includes(saved) ? saved : 10;
+  } catch {
+    return 10;
+  }
+};
+const formatConnectionSize = (bytes) => {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 ** 4) return `${(n / 1024 ** 4).toFixed(2)} TB`;
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+};
 
 // Database Usage card
 const USAGE_ENGINES = [
@@ -301,32 +320,7 @@ export default function Dashboard() {
   // Sidebar starts hidden unless the user turned on "open sidebar on start" in Settings
   const [sidebarOpen, setSidebarOpen] = useState(() => Boolean(user?.preferences?.sidebarOpenByDefault));
 
-  // A click on an empty spot outside the sidebar hides it, and so does Escape.
-  // Buttons, links and form fields keep doing their own job and leave it open.
-  // Clicks inside the sidebar are handled on the sidebar itself.
-  useEffect(() => {
-    if (!sidebarOpen) return undefined;
-    const CONTROLS = 'button, a, input, select, textarea, label, summary, [role="button"], [role="tab"], '
-      + '[role="menuitem"], [role="option"], [role="switch"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
-    const hideOnEmptyClick = (event) => {
-      const target = event.target;
-      if (event.button !== 0 || !(target instanceof Element) || !target.isConnected) return;
-      if (target.closest('.dash-sidebar, [role="dialog"], [aria-modal="true"]')) return;
-      if (target.closest(CONTROLS)) return;
-      // Dragging to select text ends in a click too, and should not hide the sidebar
-      if (window.getSelection && !window.getSelection().isCollapsed) return;
-      setSidebarOpen(false);
-    };
-    const hideOnEscape = (event) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) setSidebarOpen(false);
-    };
-    document.addEventListener('click', hideOnEmptyClick);
-    document.addEventListener('keydown', hideOnEscape);
-    return () => {
-      document.removeEventListener('click', hideOnEmptyClick);
-      document.removeEventListener('keydown', hideOnEscape);
-    };
-  }, [sidebarOpen]);
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
 
   // Display user name and role matching reference mockup
   const displayName =
@@ -486,13 +480,49 @@ export default function Dashboard() {
   }, [activeConnectionsList, filterType, filterRole, filterUser, filterStatus, searchConnText, prioritizedConnectionIds]);
 
   // Connection table pages. Changing a filter goes back to page 1.
-  const connListKey = [filterType, filterRole, filterUser, filterStatus, searchConnText].join('|');
+  const [connPageSize, setConnPageSize] = useState(readConnectionPageSize);
+  const connListKey = [filterType, filterRole, filterUser, filterStatus, searchConnText, connPageSize].join('|');
   const [connPageState, setConnPageState] = useState({ key: connListKey, page: 1 });
   if (connPageState.key !== connListKey) setConnPageState({ key: connListKey, page: 1 });
-  const connPageCount = Math.max(1, Math.ceil(filteredConnections.length / CONNECTIONS_PER_PAGE));
+  const connPageCount = Math.max(1, Math.ceil(filteredConnections.length / connPageSize));
   const connPage = connPageState.key === connListKey ? Math.min(connPageState.page, connPageCount) : 1;
-  const firstConnIndex = (connPage - 1) * CONNECTIONS_PER_PAGE;
-  const pageConnections = filteredConnections.slice(firstConnIndex, firstConnIndex + CONNECTIONS_PER_PAGE);
+  const firstConnIndex = (connPage - 1) * connPageSize;
+  const pageConnections = filteredConnections.slice(firstConnIndex, firstConnIndex + connPageSize);
+  const changeConnPageSize = (size) => {
+    setConnPageSize(size);
+    try { localStorage.setItem(CONNECTION_PAGE_SIZE_KEY, String(size)); } catch { /* the choice still applies until reload */ }
+  };
+
+  // Total size of each connection on the page (all its databases), six requests at a time
+  const [connectionSizes, setConnectionSizes] = useState({});
+  const sizesRequested = useRef(new Set());
+  const pageConnectionIds = pageConnections
+    .map((conn) => String(conn._id || ''))
+    .filter((connId) => connId && !connId.startsWith('mock-'))
+    .join(',');
+  useEffect(() => {
+    const wanted = pageConnectionIds.split(',').filter((connId) => connId && !sizesRequested.current.has(connId));
+    if (!wanted.length) return undefined;
+    wanted.forEach((connId) => sizesRequested.current.add(connId));
+    let active = true;
+    const queue = [...wanted];
+    const worker = async () => {
+      while (queue.length) {
+        const connId = queue.shift();
+        let entry;
+        try {
+          const res = await API.get(`/connections/${connId}/size`);
+          entry = { bytes: res.data.sizeBytes, databases: res.data.databases, unknown: res.data.unknown };
+        } catch (err) {
+          // Kept until the page reloads, so an unreachable server is not asked again on every page change
+          entry = { error: err.response?.data?.message || err.response?.data?.error || 'Could not read the size' };
+        }
+        if (active) setConnectionSizes((current) => ({ ...current, [connId]: entry }));
+      }
+    };
+    Promise.all(Array.from({ length: Math.min(6, wanted.length) }, worker));
+    return () => { active = false; };
+  }, [pageConnectionIds]);
   const hasActiveFilters = Boolean(
     searchConnText.trim() || filterType !== 'all' || filterRole !== 'all' || filterStatus !== 'all'
   );
@@ -963,176 +993,8 @@ export default function Dashboard() {
         />
       )}
 
-      {/* ========================================================
-          1. LEFT SIDEBAR (Width 224px, matching crop_sidebar.png)
-      ======================================================== */}
-      {sidebarOpen && (
-        <button
-          type="button"
-          aria-label="Close sidebar"
-          onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 z-20 bg-slate-900/20 md:hidden"
-        />
-      )}
-      {/* A click anywhere in the sidebar hides it. A menu item does its job first. */}
-      <aside
-        onClick={() => setSidebarOpen(false)}
-        aria-hidden={!sidebarOpen}
-        inert={!sidebarOpen}
-        className={`dash-sidebar ${sidebarOpen ? 'is-open' : 'is-closed'} w-60 shrink-0 flex-col justify-between fixed md:sticky top-0 left-0 h-screen z-30 overflow-y-auto transition-colors duration-300`}
-      >
-        <div>
-          {/* Who is signed in */}
-          <div className="dash-side-user">
-            <span className="dash-side-avatar" aria-hidden="true">
-              {(user?.name || '?').split(/\s+/).filter(Boolean).map((word) => word[0]).join('').slice(0, 2).toUpperCase()}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="dash-side-user-name">{user?.name || 'Signed in'}</span>
-              <span className="dash-side-user-role">{user?.role === 'admin' ? 'Administrator' : 'Developer'}</span>
-            </span>
-          </div>
-
-          <nav className="dash-side-nav" aria-label="Main menu">
-            {[
-              {
-                section: 'Main Menu',
-                items: [
-                  {
-                    key: 'dashboard',
-                    label: 'Dashboard',
-                    tone: '#2563eb',
-                    active: activeTab === 'connections',
-                    onClick: () => setActiveTab('connections'),
-                    icon: <path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4v4h6V4zM4 20h6v-3H4z" />,
-                  },
-                  {
-                    key: 'connections',
-                    label: 'Connections',
-                    tone: '#0d9488',
-                    count: activeConnectionsList.length,
-                    onClick: () => navigate('/connections'),
-                    icon: <><ellipse cx="12" cy="6" rx="7" ry="3" /><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" /></>,
-                  },
-                  {
-                    key: 'audit-logs',
-                    label: 'Audit Logs',
-                    tone: '#7c3aed',
-                    active: activeTab === 'audit-logs',
-                    onClick: () => setActiveTab('audit-logs'),
-                    icon: <><rect x="5" y="3" width="14" height="18" rx="2.5" /><path d="M9 8h6M9 12h6M9 16h4" /></>,
-                  },
-                ],
-              },
-              {
-                section: 'Administration',
-                items: [
-                  {
-                    key: 'users',
-                    label: 'System Users & Roles',
-                    tone: '#059669',
-                    active: activeTab === 'users',
-                    onClick: () => setActiveTab('users'),
-                    icon: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 7M18 14.5a5.5 5.5 0 013.5 5.5" /></>,
-                  },
-                  {
-                    key: 'permissions',
-                    label: 'Permissions',
-                    tone: '#d97706',
-                    onClick: () => navigate('/permissions'),
-                    icon: <><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6L12 3z" /><path d="M8.8 12.2l2.2 2.2 4.3-4.6" /></>,
-                  },
-                ],
-              },
-              {
-                section: 'Help & Account',
-                items: [
-                  {
-                    key: 'settings',
-                    label: 'Settings',
-                    tone: '#475569',
-                    onClick: () => navigate('/profile?tab=settings'),
-                    icon: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></>,
-                  },
-                  {
-                    key: 'status',
-                    label: 'System Status',
-                    tone: '#0891b2',
-                    onClick: () => navigate('/status'),
-                    icon: <path d="M3 12h4l3-8 4 16 3-8h4" />,
-                  },
-                  {
-                    key: 'help',
-                    label: 'Help & Docs',
-                    tone: '#db2777',
-                    onClick: () => navigate('/help-docs'),
-                    icon: <><circle cx="12" cy="12" r="9" /><path d="M9.5 9a2.5 2.5 0 015 .5c0 1.7-2.5 2-2.5 3.5M12 17h.01" /></>,
-                  },
-                ],
-              },
-            ].map((group, groupIndex) => (
-              <div key={group.section} className={groupIndex > 0 ? 'mt-4' : ''}>
-                <p className="dash-nav-label mb-1.5">{group.section}</p>
-                <div className="space-y-0.5">
-                  {group.items.map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={item.onClick}
-                      aria-current={item.active ? 'page' : undefined}
-                      style={{ '--c': item.tone }}
-                      className={`dash-nav-item w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-600 cursor-pointer ${item.active ? 'is-active' : ''}`}
-                    >
-                      <span className="dash-nav-icon">
-                        <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          {item.icon}
-                        </svg>
-                      </span>
-                      <span className="truncate">{item.label}</span>
-                      {item.count > 0 && <span className="dash-nav-count">{item.count}</span>}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </nav>
-        </div>
-
-        {/* Sidebar bottom: how many connections are online, with a way to the status page */}
-        <div className="p-3">
-          <div className={`dash-side-card ${connectedCount < activeConnectionsList.length ? 'is-warn' : ''}`}>
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <span className="dash-side-card-label">Connections online</span>
-                <span className="dash-side-card-value">
-                  {connectedCount}
-                  <small> / {activeConnectionsList.length}</small>
-                </span>
-              </div>
-              <img
-                src="/assets/sidebar_graphic.png"
-                alt=""
-                aria-hidden="true"
-                className="dash-side-card-art"
-              />
-            </div>
-            <div className="dash-health-bar mt-2">
-              <span style={{ width: `${activeConnectionsList.length ? (connectedCount / activeConnectionsList.length) * 100 : 0}%` }} />
-            </div>
-            <p className="dash-side-card-note">
-              {activeConnectionsList.length === 0
-                ? 'No connections yet'
-                : connectedCount === activeConnectionsList.length
-                  ? 'All connections are reachable'
-                  : `${activeConnectionsList.length - connectedCount} not reachable`}
-            </p>
-            <button type="button" className="dash-side-card-btn" onClick={() => navigate('/status')}>
-              System Status
-              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-            </button>
-          </div>
-        </div>
-      </aside>
+      {/* 1. Left sidebar, shared with every page through AppSidebar */}
+      <AppSidebar open={sidebarOpen} onClose={closeSidebar} connections={activeConnectionsList} variant="push" />
 
       {/* ========================================================
           2. MAIN CONTENT AREA
@@ -1900,6 +1762,18 @@ export default function Dashboard() {
                   </div>
                 </div>
 
+                {/* Rows per page above the table too, lined up with the Actions column */}
+                {filteredConnections.length > 0 && (
+                  <div className="dash-table-tools">
+                    <span className="dash-table-tools-count">
+                      {filteredConnections.length > connPageSize
+                        ? `Page ${connPage} of ${connPageCount}`
+                        : `${filteredConnections.length} ${filteredConnections.length === 1 ? 'connection' : 'connections'}`}
+                    </span>
+                    <RowsPerPage value={connPageSize} options={CONNECTION_PAGE_SIZES} onChange={changeConnPageSize} />
+                  </div>
+                )}
+
                 {/* Table */}
                 <div className="dash-table-scroll">
                   <table className="dash-table w-full text-left text-xs">
@@ -1910,6 +1784,7 @@ export default function Dashboard() {
                         <th className="px-3.5 py-2.5">DATABASE</th>
                         <th className="px-3.5 py-2.5">HOST / PORT</th>
                         <th className="px-3.5 py-2.5">OWNER</th>
+                        <th className="px-3.5 py-2.5" title="Total size of all databases on the connection">SIZE</th>
                         <th className="px-3.5 py-2.5">STATUS</th>
                         <th className="px-3.5 py-2.5 text-right rounded-r-lg">ACTIONS</th>
                       </tr>
@@ -1987,6 +1862,25 @@ export default function Dashboard() {
                               </div>
                             </td>
 
+                            {/* SIZE: every database on the connection added up */}
+                            <td className="px-3.5 py-3">
+                              {(() => {
+                                const sizeInfo = connectionSizes[String(conn._id)];
+                                if (String(conn._id || '').startsWith('mock-')) return <span className="text-[11px] text-slate-400">—</span>;
+                                if (!sizeInfo) return <span className="dash-size-loading" aria-label="Loading size" />;
+                                if (sizeInfo.error) return <span className="text-[11px] font-semibold text-slate-400" title={sizeInfo.error}>Unavailable</span>;
+                                const dbCount = sizeInfo.databases || 0;
+                                return (
+                                  <div className="leading-tight" title={sizeInfo.unknown ? `${sizeInfo.unknown} database(s) could not be measured with this login` : 'Total size of all databases on this connection'}>
+                                    <p className="font-bold font-mono text-[#0f172a] text-[11px] leading-none">{formatConnectionSize(sizeInfo.bytes)}</p>
+                                    <p className="text-[9.5px] text-[#64748b] mt-0.5 leading-none">
+                                      {conn.type === 'oracle' ? 'schema' : `${dbCount} ${dbCount === 1 ? 'database' : 'databases'}`}{sizeInfo.unknown ? ' · partly' : ''}
+                                    </p>
+                                  </div>
+                                );
+                              })()}
+                            </td>
+
                             {/* STATUS */}
                             <td className="px-3.5 py-3">
                               <span
@@ -2062,7 +1956,7 @@ export default function Dashboard() {
 
                       {filteredConnections.length === 0 && (
                         <tr>
-                          <td colSpan="7" className="text-center py-8 text-slate-400">
+                          <td colSpan="8" className="text-center py-8 text-slate-400">
                             No connections found matching your search.
                           </td>
                         </tr>
@@ -2079,6 +1973,9 @@ export default function Dashboard() {
                       shownCount={pageConnections.length}
                       total={filteredConnections.length}
                       onPageChange={(page) => setConnPageState({ key: connListKey, page })}
+                      pageSize={connPageSize}
+                      pageSizeOptions={CONNECTION_PAGE_SIZES}
+                      onPageSizeChange={changeConnPageSize}
                     />
                   </div>
                 )}

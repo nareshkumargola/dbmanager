@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import Navbar from '../components/Navbar';
 import Toast from '../components/Toast';
 import EngineIcon from '../components/EngineIcon';
-import ConnectionPager from '../components/ConnectionPager';
+import ConnectionPager, { RowsPerPage } from '../components/ConnectionPager';
 import { CLOUD_PROVIDERS, DEFAULT_PORTS, cloudLabel } from '../utils/cloudProviders';
 import './Connections.css';
 
@@ -79,9 +79,18 @@ const stringHostOf = (conn) => (conn.connectionString
   : '');
 const LAYOUT_STORAGE_KEY = 'connectionsLayout';
 const DEFAULT_LAYOUT = { view: 'cards', cardTheme: 'engine', rowTheme: 'sky' };
-const ROWS_PER_PAGE = 10;
-// 12 fills whole lines in both the 2- and 3-column card grids
-const CARDS_PER_PAGE = 12;
+// How many connections a page shows; the choice is remembered per view in this browser.
+// Card counts are multiples of 12, which fill whole lines in both the 2- and 3-column grids.
+const PAGE_SIZE_OPTIONS = { rows: [10, 25, 50, 100], cards: [12, 24, 48, 96] };
+const PAGE_SIZE_KEYS = { rows: 'connectionsRowsPerPage', cards: 'connectionsCardsPerPage' };
+const readPageSize = (view) => {
+  try {
+    const saved = Number(localStorage.getItem(PAGE_SIZE_KEYS[view]));
+    return PAGE_SIZE_OPTIONS[view].includes(saved) ? saved : PAGE_SIZE_OPTIONS[view][0];
+  } catch {
+    return PAGE_SIZE_OPTIONS[view][0];
+  }
+};
 
 const formatAddedOn = (value) => {
   const date = new Date(value);
@@ -96,29 +105,6 @@ const formatDatabaseSize = (stats) => {
     return sizeMB >= 1024 ? `${(sizeMB / 1024).toFixed(2)} GB` : `${sizeMB.toFixed(2)} MB`;
   }
   return stats?.size || '—';
-};
-
-const databaseSizeInMB = (stats) => {
-  if (stats?.sizeMB !== undefined && stats.sizeMB !== null) {
-    const sizeMB = Number(stats.sizeMB);
-    return Number.isFinite(sizeMB) ? sizeMB : null;
-  }
-
-  const match = /^([\d.]+)\s*(bytes?|kb|mb|gb|tb)$/i.exec(stats?.size || '');
-  if (!match) return null;
-  const size = Number(match[1]);
-  if (!Number.isFinite(size)) return null;
-
-  const unit = match[2].toLowerCase();
-  const multiplier = {
-    byte: 1 / (1024 * 1024),
-    bytes: 1 / (1024 * 1024),
-    kb: 1 / 1024,
-    mb: 1,
-    gb: 1024,
-    tb: 1024 * 1024,
-  }[unit];
-  return size * multiplier;
 };
 
 // The choice is only a display preference, so a blocked or corrupt store falls back to the default
@@ -684,8 +670,14 @@ export default function Connections() {
   }, [showForm]);
 
   // Both views are split into pages. A changed list or view goes back to page 1.
-  const pageSize = layout.view === 'rows' ? ROWS_PER_PAGE : CARDS_PER_PAGE;
-  const listKey = `${layout.view}|${visibleConnections.map((conn) => conn._id).join()}`;
+  const [pageSizes, setPageSizes] = useState(() => ({ rows: readPageSize('rows'), cards: readPageSize('cards') }));
+  const pageView = layout.view === 'rows' ? 'rows' : 'cards';
+  const pageSize = pageSizes[pageView];
+  const changePageSize = (size) => {
+    setPageSizes((current) => ({ ...current, [pageView]: size }));
+    try { localStorage.setItem(PAGE_SIZE_KEYS[pageView], String(size)); } catch { /* applies until reload */ }
+  };
+  const listKey = `${layout.view}|${pageSize}|${visibleConnections.map((conn) => conn._id).join()}`;
   const [listPageState, setListPageState] = useState({ key: listKey, page: 1 });
   if (listPageState.key !== listKey) setListPageState({ key: listKey, page: 1 });
   const pageCount = Math.max(1, Math.ceil(visibleConnections.length / pageSize));
@@ -703,23 +695,11 @@ export default function Connections() {
     const loadConnectionDatabaseDetails = async () => {
       const results = await Promise.all(pageConnections.map(async (conn) => {
         try {
-          const databaseResponse = await API.get(`/connections/${conn._id}/databases`);
-          const databases = databaseResponse.data.databases || [];
-          if (databases.length === 0) {
-            return [conn._id, { size: '—' }];
-          }
-
-          const databaseSizes = await Promise.all(databases.map(async (database) => {
-            const response = await API.get(
-              `/connections/${conn._id}/stats?database=${encodeURIComponent(database)}`
-            );
-            const sizeMB = databaseSizeInMB(response.data.stats);
-            if (sizeMB === null) throw new Error(`Could not read size for database ${database}`);
-            return sizeMB;
-          }));
-          const totalSizeMB = databaseSizes.reduce((total, sizeMB) => total + sizeMB, 0);
+          // One request per connection: the server adds up all its databases in a single query
+          const response = await API.get(`/connections/${conn._id}/size`);
+          if (!response.data.databases) return [conn._id, { size: '—' }];
           return [conn._id, {
-            size: formatDatabaseSize({ sizeMB: totalSizeMB }),
+            size: formatDatabaseSize({ sizeMB: Number(response.data.sizeBytes || 0) / 1024 / 1024 }),
           }];
         } catch (err) {
           console.error(`Failed to load total database size for connection ${conn._id}:`, err);
@@ -751,6 +731,11 @@ export default function Connections() {
       shownCount={pageConnections.length}
       total={visibleConnections.length}
       onPageChange={setListPage}
+      pageSize={pageSize}
+      pageSizeOptions={PAGE_SIZE_OPTIONS[pageView]}
+      onPageSizeChange={changePageSize}
+      sizeLabel={pageView === 'rows' ? 'Rows per page' : 'Cards per page'}
+      sizePlacement="center"
     />
   );
 
@@ -1551,6 +1536,15 @@ export default function Connections() {
                 Rows
               </button>
             </div>
+
+            {/* How many per page, in the middle between the view switch and the theme */}
+            <RowsPerPage
+              className="cx-viewbar-size"
+              value={pageSize}
+              options={PAGE_SIZE_OPTIONS[pageView]}
+              onChange={changePageSize}
+              label={pageView === 'rows' ? 'Rows per page' : 'Cards per page'}
+            />
 
             <div className="cx-theme-picker" role="radiogroup" aria-label={`${layout.view === 'rows' ? 'Row' : 'Card'} color theme`}>
               <span className="cx-theme-label">

@@ -1280,6 +1280,43 @@ exports.getDatabaseStats = async (req, res) => {
   }
 };
 
+// ─── TOTAL SIZE OF A CONNECTION (all its databases) ───────────
+exports.getConnectionSize = async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Connection not found!' });
+    const connection = await Connection.findById(req.params.id);
+    if (!connection) return res.status(404).json({ message: 'Connection not found!' });
+    if (!checkAccess(connection, req.user)) return res.status(403).json({ message: 'You do not have access to this connection!' });
+
+    // People limited to some databases of a shared connection only see those in the total
+    let allowed = null;
+    if (req.user.role !== 'admin') {
+      const User = require('../models/userModel');
+      const currentUser = await User.findById(req.user.id).select('allowedConnections');
+      const entry = currentUser?.allowedConnections?.find((ac) => ac.connectionId && ac.connectionId.toString() === req.params.id);
+      if (entry && Array.isArray(entry.databases) && entry.databases.length > 0 && !entry.databases.includes('*')) allowed = entry.databases;
+    }
+
+    // A connection that just failed is not tried again for a minute, so lists stay quick
+    const failure = recentSizeFailures.get(String(connection._id));
+    if (failure && Date.now() - failure.at < 60 * 1000) return sendConnectionError(res, failure.err);
+
+    try {
+      const { conn, type } = await getConnection(connection);
+      const { connectionSize } = require('../utils/connectionSize');
+      recentSizeFailures.delete(String(connection._id));
+      return res.status(200).json({ success: true, ...(await connectionSize(conn, type, connection, allowed)) });
+    } catch (err) {
+      recentSizeFailures.set(String(connection._id), { at: Date.now(), err });
+      throw err;
+    }
+  } catch (err) {
+    console.error('getConnectionSize failed:', err.message);
+    return sendConnectionError(res, err);
+  }
+};
+const recentSizeFailures = new Map();
+
 // ─── SAARE DATABASES LIST KARO ───────────────────
 exports.getDatabases = async (req, res) => {
   try {

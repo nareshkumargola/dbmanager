@@ -311,6 +311,15 @@
   gap: 10px 16px;
   margin-bottom: 14px;
 }
+/* View switch on the left, per-page choice in the middle, theme on the right */
+.cx-viewbar { display: grid; grid-template-columns: 1fr auto 1fr; }
+.cx-viewbar > .cx-seg { justify-self: start; }
+.cx-viewbar > .cx-viewbar-size { justify-self: center; }
+.cx-viewbar > .cx-theme-picker { justify-self: end; }
+@media (max-width: 900px) {
+  .cx-viewbar { grid-template-columns: 1fr; }
+  .cx-viewbar > .cx-seg, .cx-viewbar > .cx-viewbar-size, .cx-viewbar > .cx-theme-picker { justify-self: start; }
+}
 .cx-viewbar .cx-seg button {
   display: inline-flex;
   align-items: center;
@@ -515,7 +524,22 @@
   color: #1e293b;
   box-shadow: 0 8px 22px -18px rgba(37, 66, 160, 0.45);
 }
-.cx-row-pager nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.cx-row-pager nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cx-row-pager-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.cx-row-pager-size { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #64748b; }
+.cx-row-pager-size select { height: 36px; padding: 0 10px; border: 1px solid #dde3f3; border-radius: 10px; background: #fff; font-size: 13.5px; font-weight: 700; color: #1e293b; cursor: pointer; }
+.cx-row-pager-size select:hover { border-color: #2563eb; }
+.cx-row-pager-size select:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.cx-row-pager-gap { min-width: 20px; text-align: center; color: #94a3b8; font-weight: 700; }
+/* Count on the left, rows-per-page in the middle, page buttons on the right */
+.cx-row-pager.is-centered { display: grid; grid-template-columns: 1fr auto 1fr; }
+.cx-row-pager.is-centered nav { justify-self: end; }
+@media (max-width: 760px) {
+  .cx-row-pager.is-centered { grid-template-columns: 1fr; justify-items: center; }
+  .cx-row-pager.is-centered nav { justify-self: center; }
+}
+html.dark .cx-row-pager-size { color: #94a3b8; }
+html.dark .cx-row-pager-size select { background: #1e293b; border-color: #334155; color: #e2e8f0; }
 .cx-row-pager button {
   min-width: 40px;
   height: 40px;

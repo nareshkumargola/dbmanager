@@ -1,5 +1,7 @@
+import { useCallback, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import AppNavbar from './AppNavbar';
+import AppSidebar from './AppSidebar';
 import PageBoundary from './PageBoundary';
 import { useNavbar } from '../context/NavbarContext';
 import { useTrackPageHistory } from '../utils/navHistory';
@@ -10,6 +12,26 @@ const defaultBack = (pathname) => {
   if (pathname.startsWith('/connections/')) return { backTo: '/connections', backText: 'Connections' };
   return { backTo: '/dashboard', backText: 'Dashboard' };
 };
+
+// Navbar with the menu button, and the menu itself sliding over the page.
+// The menu belongs to the page it was opened on, so moving to another page closes it.
+function PageSidebar({ locationKey, backTo, backText, extraLeft }) {
+  const [openOn, setOpenOn] = useState(null);
+  const open = openOn === locationKey;
+  const close = useCallback(() => setOpenOn(null), []);
+  return (
+    <>
+      <AppSidebar open={open} onClose={close} variant="overlay" />
+      <AppNavbar
+        onToggleSidebar={() => setOpenOn(open ? null : locationKey)}
+        sidebarOpen={open}
+        backTo={backTo}
+        backText={backText}
+        extraLeft={extraLeft}
+      />
+    </>
+  );
+}
 
 export default function Layout() {
   const { navbarConfig } = useNavbar();
@@ -33,11 +55,7 @@ export default function Layout() {
 
   return (
     <div className="min-h-screen bg-[#f4f7fb] flex flex-col">
-      <AppNavbar
-        backTo={backTo}
-        backText={backText}
-        extraLeft={navbarConfig.extraLeft}
-      />
+      <PageSidebar locationKey={location.key} backTo={backTo} backText={backText} extraLeft={navbarConfig.extraLeft} />
       {/* This wrapper never scrolls, but its overflow would stop the profile page's sticky side panel */}
       <div className={`flex-1 flex flex-col min-h-0 ${location.pathname === '/profile' ? '' : 'overflow-y-auto'}`}>
         <PageBoundary><Outlet /></PageBoundary>

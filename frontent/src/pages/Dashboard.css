@@ -685,3 +685,19 @@ html.dark .dash-row [class*="text-[#b91c1c]"] { color: #fca5a5; }
     transition: none !important;
   }
 }
+
+/* Connection size cell while it loads */
+.dash-size-loading { display: inline-block; width: 54px; height: 10px; border-radius: 6px; background: linear-gradient(90deg, #e2e8f0 0%, #f1f5f9 50%, #e2e8f0 100%); background-size: 200% 100%; animation: dashSizeShimmer 1.2s ease-in-out infinite; vertical-align: middle; }
+@keyframes dashSizeShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+html.dark .dash-size-loading { background: linear-gradient(90deg, #1e293b 0%, #334155 50%, #1e293b 100%); background-size: 200% 100%; }
+@media (prefers-reduced-motion: reduce) { .dash-size-loading { animation: none; } }
+
+/* The menu on pages other than the dashboard slides over the page */
+/* It starts below the 60px navbar, so the menu button and the signed-in card stay visible */
+.dash-sidebar.is-overlay { top: 60px; height: calc(100vh - 60px); box-shadow: 18px 0 40px -24px rgba(15, 23, 42, 0.45); background: rgba(255, 255, 255, 0.96); }
+html.dark .dash-sidebar.is-overlay { background: rgba(15, 23, 42, 0.97); }
+
+/* Rows per page above the connections table, on the right like the Actions column */
+.dash-table-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 2px 10px; }
+.dash-table-tools-count { font-size: 12px; font-weight: 600; color: #64748b; }
+html.dark .dash-table-tools-count { color: #94a3b8; }

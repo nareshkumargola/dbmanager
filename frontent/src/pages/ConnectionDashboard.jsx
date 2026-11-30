@@ -2987,7 +2987,8 @@ export default function ConnectionDashboard() {
           </div>
 
           {/* 3. Main Body Scrollable Viewport */}
-          <div className="flex-1 overflow-y-auto p-5">
+          {/* The query editor uses a little more of the width than the other tabs */}
+          <div className={`flex-1 overflow-y-auto ${activeTab === 'query' ? 'p-3' : 'p-5'}`}>
             {error && (
               <div className="mb-4 bg-red-50 text-red-600 text-xs px-4 py-2.5 rounded-xl border border-red-200 flex items-center gap-2">
                 <span>❌</span>
@@ -5034,7 +5035,7 @@ export default function ConnectionDashboard() {
 
                 {/* QUERY EDITOR */}
                 {activeTab === 'query' && (
-                  <div className="w-[90%] mx-auto">
+                  <div className="w-full">
                     {/* Query Tabs Header Bar */}
                     <div className="cd-qe-bar select-none">
                       {/* Left Side: Tabs List & Add Button */}
