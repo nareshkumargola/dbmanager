@@ -264,7 +264,7 @@ export const HELP_ARTICLES = [
     summary: 'See which engines, clouds or connections use the most storage.',
     where: 'Dashboard → **Database Usage** card',
     steps: [
-      'Pick how to split the donut: **Engine**, **Source** (database servers or each cloud provider) or **Connection** (the 4 biggest, then "Other").',
+      'Pick how to split the donut: **Engine**, **Source** (database servers or each cloud provider) or **Connection** (every connection is listed and the list scrolls; the donut colours the 9 biggest and shows the rest as grey "Other").',
       'Narrow it with the two lists: one engine, and/or **Database servers**, **Cloud services** or a single provider. Each option shows how many connections match.',
       'Click a line in the legend to look inside it: an engine or source shows its connections, and a connection opens its own page.',
       'Press the round arrow to go back to all engines.',

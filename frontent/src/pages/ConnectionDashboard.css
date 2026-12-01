@@ -971,6 +971,9 @@ html.dark .cd-trend.is-same { color: #94a3b8; }
 /* Suggested fix under a query error (PostgreSQL names that need quotes) */
 .cd-qfix { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #fecaca; color: #7f1d1d; }
 .cd-qfix-hint { font-size: 13px; font-weight: 600; }
+.cd-qfix-reason { margin-bottom: 6px; font-size: 13px; line-height: 1.5; color: #7f1d1d; }
+.cd-qfix-reason b { font-weight: 800; }
+html.dark .cd-qfix-reason { color: #fecaca; }
 .cd-qfix-code { margin: 8px 0; padding: 10px 12px; border-radius: 10px; overflow-x: auto; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; color: #0f172a; background: #fff; border: 1px solid #fecaca; }
 .cd-qfix-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 10px; font-size: 12.5px; font-weight: 700; color: #fff; background: #0d9488; cursor: pointer; transition: background 0.2s; }
 .cd-qfix-btn:hover:not(:disabled) { background: #0f766e; }

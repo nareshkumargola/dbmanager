@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const Connection = require('../models/connectionModel');
-const { getConnection, testConnection, closeConnection } = require('../connections/connectionManager');
+const { getConnection, testConnection, closeConnection, CONNECT_TIMEOUT_MS } = require('../connections/connectionManager');
+const { runPgEditorQuery } = require('../utils/pgEditorQuery');
+const { describeQueryError } = require('../utils/queryErrors');
 const { saveHistory } = require('./queryHistoryController');
 const { recordAppChange } = require('../services/changeLog');
 const { logAuditTrail } = require('../utils/auditLogger');
@@ -1007,8 +1009,8 @@ exports.runQuery = async (req, res) => {
     }
 
     else if (type === 'postgresql') {
-      const result = await conn.query(query);
-      results = result.rows;
+      // With a time limit, so one heavy query cannot keep a shared connection busy
+      results = await runPgEditorQuery(conn, query);
     }
 
     else if (type === 'mongodb') {
@@ -1233,24 +1235,34 @@ exports.runQuery = async (req, res) => {
     } catch (e) {
       console.error('History save error:', e.message);
     }
-    // PostgreSQL: a table or column typed without quotes whose real name has capital letters
+    // Why it failed and what to do, in plain words, next to the database's own message
+    let described = { reason: null, hint: null };
     let suggestion = null;
-    if (['42P01', '42703'].includes(err.code)) {
-      try {
-        const connection = await Connection.findById(req.params.id);
-        if (connection?.type === 'postgresql') {
-          const database = req.body?.database || req.query?.database || connection.database;
-          const { conn } = await getConnection(connection, database);
-          suggestion = await pgCatalog.caseSuggestion(conn, sanitizeQuery(req.body.query || ''), err);
-        }
-      } catch (hintErr) {
-        console.warn('Could not look up a name suggestion:', hintErr.message);
+    try {
+      const connection = await Connection.findById(req.params.id);
+      described = describeQueryError(err, {
+        type: connection?.type,
+        host: connection?.host,
+        port: connection?.port,
+        query: sanitizeQuery(req.body.query || ''),
+        connectSeconds: CONNECT_TIMEOUT_MS / 1000,
+      });
+      // PostgreSQL: a table or column typed without quotes whose real name has capital letters
+      if (['42P01', '42703'].includes(err.code) && connection?.type === 'postgresql') {
+        const database = req.body?.database || req.query?.database || connection.database;
+        const { conn } = await getConnection(connection, database);
+        suggestion = await pgCatalog.caseSuggestion(conn, sanitizeQuery(req.body.query || ''), err);
       }
+    } catch (hintErr) {
+      console.warn('Could not explain the query error:', hintErr.message);
     }
     res.status(400).json({
       message: err.message || 'Query execution failed',
       error: err.message || 'Query execution failed',
-      ...(suggestion ? { hint: suggestion.hint, suggestedQuery: suggestion.suggestedQuery } : {}),
+      ...(described.reason ? { reason: described.reason } : {}),
+      ...(suggestion
+        ? { hint: suggestion.hint, suggestedQuery: suggestion.suggestedQuery }
+        : described.hint ? { hint: described.hint } : {}),
     });
   }
 };

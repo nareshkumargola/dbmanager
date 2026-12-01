@@ -10,7 +10,10 @@ const { decryptSecret } = require('../utils/connectionSecrets');
 const activeConnections = new Map();
 
 // Cloud databases are further away and need a TLS handshake, so they get longer to answer
-const connectTimeout = (config, localMs) => (config.cloudProvider ? 10000 : localMs);
+// How long to wait for a database connection. 3 seconds was too short for servers on a private
+// network or VPN, and for a busy pool (the same limit covers waiting for a free connection).
+const CONNECT_TIMEOUT_MS = 10000;
+const connectTimeout = (config, localMs) => (config.cloudProvider ? CONNECT_TIMEOUT_MS : localMs);
 
 // ─── MYSQL CONNECT ────────────────────────────────
 const connectMySQL = async (config) => {
@@ -24,7 +27,7 @@ const connectMySQL = async (config) => {
     authPlugins: undefined,
     ssl: tlsOptions(config),
     multipleStatements: true,
-    connectTimeout: connectTimeout(config, 2000), // Fail fast on offline hosts
+    connectTimeout: connectTimeout(config, CONNECT_TIMEOUT_MS),
   };
 
   // Database optional hai — sirf tab add karo jab ho
@@ -46,9 +49,10 @@ const connectPostgreSQL = async (config) => {
     user: config.username,
     password: config.password,
     database: config.database || 'postgres',
-    max: 5,
+    // Shared by everyone using this database plus the background checks; idle ones close after 30s
+    max: 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: connectTimeout(config, 3000),
+    connectionTimeoutMillis: connectTimeout(config, CONNECT_TIMEOUT_MS),
   };
 
   const ssl = tlsOptions(config);
@@ -200,4 +204,4 @@ const closeConnection = async (connectionId) => {
   }
 };
 
-module.exports = { getConnection, testConnection, closeConnection };
+module.exports = { getConnection, testConnection, closeConnection, CONNECT_TIMEOUT_MS };

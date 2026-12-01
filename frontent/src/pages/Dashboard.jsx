@@ -48,10 +48,11 @@ const USAGE_GROUPS = [
   { key: 'connection', label: 'Connection' },
 ];
 // Slice colors when grouping by source or connection, biggest first. Grey is for "Other".
-const USAGE_PALETTE = ['#0284c7', '#7c3aed', '#16a34a', '#e11d48', '#f59e0b'];
+const USAGE_PALETTE = ['#0284c7', '#7c3aed', '#16a34a', '#e11d48', '#f59e0b', '#0891b2', '#db2777', '#65a30d', '#4f46e5', '#ea580c'];
 const USAGE_OTHER_COLOR = '#94a3b8';
-// The donut shows the biggest 4 groups, and puts the rest into one "Other" slice
-const USAGE_MAX_SLICES = 5;
+// The donut colours the biggest 10 groups and puts the rest into one grey "Other" slice.
+// The list beside it shows every group and scrolls when there are many.
+const USAGE_DONUT_MAX = USAGE_PALETTE.length;
 const usageEngineLabel = (type) => USAGE_ENGINES.find((engine) => engine.key === type)?.label || type;
 const usageSourceLabel = (source) => (source === 'database'
   ? 'Database servers'
@@ -636,35 +637,39 @@ export default function Dashboard() {
       groups.set(key, group);
     });
     const sorted = [...groups.values()].sort((a, b) => b.sizeMB - a.sizeMB);
-    const shown = sorted.length > USAGE_MAX_SLICES ? sorted.slice(0, USAGE_MAX_SLICES - 1) : sorted;
-    const slices = shown.map((group, index) => {
+    // With more groups than colours, the donut keeps one slot for "Other"
+    const coloured = sorted.length > USAGE_DONUT_MAX ? USAGE_DONUT_MAX - 1 : sorted.length;
+    return sorted.map((group, index) => {
+      const color = index < coloured ? USAGE_PALETTE[index] : USAGE_OTHER_COLOR;
       if (usageGroup === 'engine') {
         const engine = USAGE_ENGINES.find((item) => item.key === group.key);
         return { ...group, label: engine.label, color: engine.color, count: group.connectionCount };
       }
       if (usageGroup === 'source') {
-        return { ...group, label: usageSourceLabel(group.key), color: USAGE_PALETTE[index], count: group.connectionCount };
+        return { ...group, label: usageSourceLabel(group.key), color, count: group.connectionCount };
       }
       const where = group.first.source === 'database' ? '' : ` · ${usageSourceLabel(group.first.source)}`;
       return {
         ...group,
         label: group.first.name,
-        color: USAGE_PALETTE[index],
+        color,
         detail: `${usageEngineLabel(group.first.type)}${where}`,
       };
     });
-    const rest = sorted.slice(shown.length);
-    if (rest.length > 0) {
-      slices.push({
-        key: 'other',
-        label: 'Other',
-        color: USAGE_OTHER_COLOR,
-        sizeMB: rest.reduce((total, group) => total + group.sizeMB, 0),
-        count: rest.reduce((total, group) => total + group.connectionCount, 0),
-        isOther: true,
-      });
-    }
-    return slices;
+  })();
+
+  // The donut: the coloured groups, then everything else as one grey "Other" slice
+  const usageDonut = (() => {
+    if (usageSlices.length <= USAGE_DONUT_MAX) return usageSlices;
+    const shown = usageSlices.slice(0, USAGE_DONUT_MAX - 1);
+    const rest = usageSlices.slice(USAGE_DONUT_MAX - 1);
+    return [...shown, {
+      key: 'other',
+      label: `Other (${rest.length})`,
+      color: USAGE_OTHER_COLOR,
+      sizeMB: rest.reduce((total, group) => total + group.sizeMB, 0),
+      isOther: true,
+    }];
   })();
 
   const chooseUsageEngine = (value) => {
@@ -1423,38 +1428,39 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {/* Every state below keeps the same height (the donut's), so the card never grows */}
                 {performanceLoading && !performanceOverview.updatedAt ? (
-                  <p className="py-8 text-center text-[11px] text-slate-400">Loading database sizes...</p>
+                  <p className="dash-usage-body dash-usage-msg text-slate-400">Loading database sizes...</p>
                 ) : performanceError && !performanceOverview.updatedAt ? (
-                  <p className="py-8 text-center text-[11px] text-amber-700">{performanceError}</p>
+                  <p className="dash-usage-body dash-usage-msg text-amber-700">{performanceError}</p>
                 ) : measuredSizes.length === 0 ? (
-                  <p className="py-8 text-center text-[11px] text-slate-400">
+                  <p className="dash-usage-body dash-usage-msg text-slate-400">
                     No recent database size metrics available.
                   </p>
                 ) : usageSlices.length === 0 ? (
-                  <div className="py-6 text-center">
-                    <p className="text-[11px] text-slate-400">No database sizes match these filters.</p>
-                    <button type="button" onClick={resetUsageFilters} className="mt-2 text-[11px] font-semibold text-blue-600 hover:underline">
+                  <div className="dash-usage-body dash-usage-msg">
+                    <p className="text-slate-400">No database sizes match these filters.</p>
+                    <button type="button" onClick={resetUsageFilters} className="mt-2 font-semibold text-blue-600 hover:underline">
                       Show all
                     </button>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-3">
+                  <div className="dash-usage-body flex items-center gap-3">
                     <div className="relative h-[124px] w-[124px] shrink-0">
                       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 124, height: 124 }}>
                         <PieChart>
                           <Pie
-                            data={usageSlices}
+                            data={usageDonut}
                             dataKey="sizeMB"
                             nameKey="label"
                             innerRadius={40}
                             outerRadius={58}
-                            paddingAngle={usageSlices.length > 1 ? 3 : 0}
+                            paddingAngle={usageDonut.length > 1 ? 3 : 0}
                             cornerRadius={4}
                             stroke="none"
                             animationDuration={900}
                           >
-                            {usageSlices.map((slice) => (
+                            {usageDonut.map((slice) => (
                               <Cell key={slice.key} fill={slice.color} />
                             ))}
                           </Pie>
@@ -1475,10 +1481,14 @@ export default function Dashboard() {
                       </div>
                     </div>
 
-                    <div className="min-w-0 flex-1 space-y-0.5">
+                    {/* One line per group, every group listed; it scrolls inside the card when long.
+                        The engine or cloud is in the tooltip. */}
+                    <div className="dash-usage-legend min-w-0 flex-1">
                       {usageSlices.map((slice) => {
                         const share = usageTotalMB > 0 ? (slice.sizeMB / usageTotalMB) * 100 : 0;
                         const action = usageSliceAction(slice);
+                        const size = formatDatabaseSize(slice.sizeMB);
+                        const tip = [slice.label, size, slice.detail, action].filter(Boolean).join(' · ');
                         return (
                           <button
                             key={slice.key}
@@ -1486,25 +1496,18 @@ export default function Dashboard() {
                             className="dash-usage-row"
                             onClick={() => openUsageSlice(slice)}
                             disabled={slice.isOther}
-                            title={action || undefined}
-                            aria-label={action ? `${action}, ${formatDatabaseSize(slice.sizeMB)}` : undefined}
+                            title={tip}
+                            aria-label={action ? `${action}, ${size}` : undefined}
                           >
                             <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: slice.color }} />
-                            <span className="min-w-0 flex-1">
-                              <span className="flex items-center justify-between gap-2">
-                                <span className="truncate text-[11px] font-semibold text-slate-700">
-                                  {slice.label}
-                                  {slice.count !== undefined && (
-                                    <span className="ml-1 font-normal text-slate-400">({slice.count})</span>
-                                  )}
-                                </span>
-                                <span className="shrink-0 text-[10px] font-bold text-slate-500">{share < 1 && share > 0 ? '<1' : share.toFixed(0)}%</span>
-                              </span>
-                              <span className="block truncate text-[10px] text-slate-400">
-                                {formatDatabaseSize(slice.sizeMB)}
-                                {slice.detail && ` · ${slice.detail}`}
-                              </span>
+                            <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-slate-700">
+                              {slice.label}
+                              {slice.count !== undefined && (
+                                <span className="ml-1 font-normal text-slate-400">({slice.count})</span>
+                              )}
                             </span>
+                            <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">{size}</span>
+                            <span className="dash-usage-share">{share < 1 && share > 0 ? '<1' : share.toFixed(0)}%</span>
                           </button>
                         );
                       })}

@@ -79,19 +79,20 @@
   pointer-events: none;
 }
 /* Who is signed in */
+/* Kept compact so the whole menu fits on a laptop screen without scrolling */
 .dash-side-user {
-  display: flex; align-items: center; gap: 10px; margin: 14px 12px 6px; padding: 10px;
-  border-radius: 14px; background: linear-gradient(135deg, #f0f9ff, #f0fdfa); border: 1px solid #e0f2fe;
+  display: flex; align-items: center; gap: 9px; margin: 10px 12px 2px; padding: 6px 8px;
+  border-radius: 12px; background: linear-gradient(135deg, #f0f9ff, #f0fdfa); border: 1px solid #e0f2fe;
 }
 .dash-side-avatar {
-  width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 12px;
-  font-size: 13px; font-weight: 800; color: #fff; background: linear-gradient(135deg, #0d9488, #2563eb);
-  box-shadow: 0 8px 16px -10px rgba(37, 99, 235, 0.9);
+  width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border-radius: 9px;
+  font-size: 11.5px; font-weight: 800; color: #fff; background: linear-gradient(135deg, #0d9488, #2563eb);
+  box-shadow: 0 6px 12px -8px rgba(37, 99, 235, 0.9);
 }
-.dash-side-user-name { display: block; font-size: 13.5px; font-weight: 700; color: #0b1b4d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dash-side-user-role { display: inline-block; margin-top: 1px; font-size: 10.5px; font-weight: 600; color: #0f766e; }
+.dash-side-user-name { display: block; font-size: 12.5px; font-weight: 700; line-height: 1.25; color: #0b1b4d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-side-user-role { display: block; font-size: 10px; font-weight: 600; line-height: 1.25; color: #0f766e; }
 
-.dash-side-nav { padding: 10px 12px 8px; }
+.dash-side-nav { padding: 8px 12px 6px; }
 .dash-nav-label {
   display: flex; align-items: center; gap: 8px; padding: 0 10px;
   font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8;
@@ -109,7 +110,7 @@
   border-radius: 0 3px 3px 0; background: var(--c); transform: scaleY(0); transition: transform 0.25s ease;
 }
 .dash-nav-icon {
-  width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border-radius: 10px;
+  width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; border-radius: 10px;
   color: var(--c); background: color-mix(in srgb, var(--c) 11%, transparent);
   transition: transform 0.3s cubic-bezier(.2,.8,.2,1), background 0.25s, color 0.25s, box-shadow 0.25s;
 }
@@ -126,7 +127,7 @@
 
 /* Bottom card: connection health */
 .dash-side-card {
-  position: relative; overflow: hidden; padding: 14px; border-radius: 16px;
+  position: relative; overflow: hidden; padding: 12px; border-radius: 16px;
   background: linear-gradient(160deg, #f0fdfa 0%, #f0f9ff 100%); border: 1px solid #ccfbf1;
 }
 .dash-side-card.is-warn { background: linear-gradient(160deg, #fffbeb 0%, #fff7ed 100%); border-color: #fde68a; }
@@ -144,7 +145,7 @@
 .dash-side-card-note { margin-top: 6px; font-size: 11.5px; font-weight: 600; color: #0f766e; }
 .dash-side-card.is-warn .dash-side-card-note { color: #b45309; }
 .dash-side-card-btn {
-  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 10px; height: 32px;
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 8px; height: 32px;
   border-radius: 10px; font-size: 12px; font-weight: 700; color: #0f766e; background: #fff; border: 1px solid #99f6e4;
   cursor: pointer; transition: background 0.2s, color 0.2s;
 }
@@ -402,13 +403,48 @@
 .dash-usage-clear:focus-visible,
 .dash-usage-row:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
 
+/* The chart area has one fixed height (the donut's) in every state, so the card never grows.
+   Five one-line rows fit; if a long name list ever needs more, it scrolls inside. */
+.dash-usage-body { height: 124px; }
+.dash-usage-msg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 11px;
+}
+.dash-usage-legend {
+  display: grid;
+  /* minmax(0, 1fr) lets long names shorten with "…" instead of widening the list */
+  grid-template-columns: minmax(0, 1fr);
+  /* "safe" keeps the first rows reachable when the list is taller than the box */
+  align-content: safe center;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  gap: 1px;
+  max-height: 124px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.dash-usage-share {
+  flex-shrink: 0;
+  width: 30px;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Legend rows open what they show. Hover lifts the row, with no change of color. */
 .dash-usage-row {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 4px 6px;
+  padding: 3px 6px;
   border-radius: 8px;
   text-align: left;
   transition: transform 0.2s, box-shadow 0.2s;

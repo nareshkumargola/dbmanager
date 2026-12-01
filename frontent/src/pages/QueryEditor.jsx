@@ -534,7 +534,12 @@ function QueryEditorContent({ user, location }) {
               results: [],
               columns: [],
               rowCount: 0,
-              error: err.response?.data?.error || err.response?.data?.message || err.message || 'Execution failed'
+              // The database's message, then why it happened and what to do (when the server knows)
+              error: [
+                err.response?.data?.error || err.response?.data?.message || err.message || 'Execution failed',
+                err.response?.data?.reason && `\nWhy: ${err.response.data.reason}`,
+                err.response?.data?.hint && `What to do: ${err.response.data.hint}`,
+              ].filter(Boolean).join('\n')
             };
           }
         }));

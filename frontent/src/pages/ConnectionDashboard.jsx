@@ -1855,8 +1855,10 @@ export default function ConnectionDashboard() {
         err.message ||
         'Query failed!'
       );
-      if (err.response?.data?.hint || err.response?.data?.suggestedQuery) {
-        setQueryFix({ hint: err.response.data.hint, suggestedQuery: err.response.data.suggestedQuery || null, original: queryToRun, isSelection });
+      // The server says why it failed (reason) and what to do (hint), and may offer a fixed query
+      const info = err.response?.data || {};
+      if (info.reason || info.hint || info.suggestedQuery) {
+        setQueryFix({ reason: info.reason || null, hint: info.hint || null, suggestedQuery: info.suggestedQuery || null, original: queryToRun, isSelection });
       }
     } finally {
       setQueryLoading(false);
@@ -2368,6 +2370,9 @@ export default function ConnectionDashboard() {
                         <div>❌ {queryError}</div>
                         {queryFix && (
                           <div className="cd-qfix">
+                            {queryFix.reason && (
+                              <p className="cd-qfix-reason"><b>Why:</b> {queryFix.reason}</p>
+                            )}
                             {queryFix.hint && <p className="cd-qfix-hint">💡 {queryFix.hint}</p>}
                             {queryFix.suggestedQuery && (
                               <>

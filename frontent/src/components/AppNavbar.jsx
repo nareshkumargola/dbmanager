@@ -125,7 +125,7 @@ export default function AppNavbar({
         className="an-brand shrink-0 cursor-pointer"
         aria-label="Allatone Database Monitoring System, go to dashboard"
       >
-        <img src="/allatone_logo.jpg" alt="Allatone" className="an-logo" draggable="false" />
+        <img src="/assets/allatone_logo_transparent.png" alt="Allatone" className="an-logo" draggable="false" />
         <span className="an-tagline hidden sm:block">Database Monitoring System</span>
       </button>
 
