@@ -258,7 +258,9 @@ exports.getMonitoringData = async (req, res) => {
       const dbName = database || connection.database || 'postgres';
       const connCount = await conn.query('SELECT count(*) FROM pg_stat_activity');
       const maxConn = await conn.query('SHOW max_connections');
-      const dbSize = await conn.query(`SELECT pg_size_pretty(pg_database_size($1)) AS size, pg_database_size($1) as size_bytes`, [dbName]);
+      // Cached size: an exact pg_database_size is measured in the background at most every 15 minutes
+      const measuredSize = await pgCatalog.databaseSize(conn, dbName);
+      const dbSize = { rows: [{ size: pgCatalog.formatBytes(measuredSize.bytes), size_bytes: measuredSize.bytes }] };
       const tables = await conn.query(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${pgCatalog.USER_SCHEMAS}`);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
 
@@ -559,7 +561,9 @@ exports.getMonitoringHistory = async (req, res) => {
       const dbName = database || connection.database || 'postgres';
       const connCount = await conn.query('SELECT count(*) FROM pg_stat_activity');
       const maxConn = await conn.query('SHOW max_connections');
-      const dbSize = await conn.query(`SELECT pg_size_pretty(pg_database_size($1)) AS size, pg_database_size($1) as size_bytes`, [dbName]);
+      // Cached size: an exact pg_database_size is measured in the background at most every 15 minutes
+      const measuredSize = await pgCatalog.databaseSize(conn, dbName);
+      const dbSize = { rows: [{ size: pgCatalog.formatBytes(measuredSize.bytes), size_bytes: measuredSize.bytes }] };
       const tables = await conn.query(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${pgCatalog.USER_SCHEMAS}`);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
 

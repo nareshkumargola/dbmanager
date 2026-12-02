@@ -3,6 +3,8 @@
 // and it is very slow on large databases. Sizes use the table oid, so a schema the login cannot
 // use does not make the whole query fail with "permission denied for schema".
 
+const { Client } = require('pg');
+
 const USER_SCHEMAS = `n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'`;
 
@@ -119,13 +121,43 @@ const EXACT_SIZE_TTL = 15 * 60 * 1000;
 const exactSizes = new WeakMap(); // per database pool
 const measuring = new WeakSet();
 
+// Slow reads such as pg_database_size run on their own short-lived connection, never on one of
+// the pool's few connections: there they kept a connection busy for many seconds (more on big
+// databases) and people's own queries failed with "timeout exceeded when trying to connect".
+const SIDE_QUERY_TIMEOUT_MS = 5 * 60 * 1000;
+const runOnSideConnection = async (pool, sql, params = []) => {
+  const o = pool?.options;
+  // Not a real pool (for example in a test): just use what was given
+  if (!o || (!o.host && !o.connectionString)) return pool.query(sql, params);
+  const client = new Client({
+    host: o.host,
+    port: o.port,
+    user: o.user,
+    password: o.password,
+    database: o.database,
+    connectionString: o.connectionString,
+    ssl: o.ssl,
+    connectionTimeoutMillis: o.connectionTimeoutMillis || 10000,
+    statement_timeout: SIDE_QUERY_TIMEOUT_MS,
+    application_name: 'allatone-dms-size',
+  });
+  client.on('error', () => {});
+  await client.connect();
+  try {
+    return await client.query(sql, params);
+  } finally {
+    client.end().catch(() => {});
+  }
+};
+
 const databaseSize = async (conn, database) => {
   const known = exactSizes.get(conn);
   if (known && Date.now() - known.at < EXACT_SIZE_TTL) return { bytes: known.bytes, exact: true };
 
+  // One exact measurement at a time per database, in the background
   if (!measuring.has(conn)) {
     measuring.add(conn);
-    conn.query('SELECT pg_database_size($1)::bigint AS bytes', [database])
+    runOnSideConnection(conn, 'SELECT pg_database_size($1)::bigint AS bytes', [database])
       .then(({ rows }) => exactSizes.set(conn, { bytes: Number(rows[0].bytes), at: Date.now() }))
       .catch((err) => console.warn('Exact database size skipped:', err.message))
       .finally(() => measuring.delete(conn));
@@ -136,6 +168,18 @@ const databaseSize = async (conn, database) => {
     "SELECT COALESCE(sum(relpages), 0)::bigint * current_setting('block_size')::bigint AS bytes FROM pg_class",
   );
   return { bytes: Number(r.bytes) || 0, exact: false };
+};
+
+// Same style as pg_size_pretty ("241 MB"), worked out here so no query is needed
+const formatBytes = (bytes) => {
+  const units = ['bytes', 'kB', 'MB', 'GB', 'TB'];
+  let value = Math.max(0, Number(bytes) || 0);
+  let unit = 0;
+  while (value >= 10240 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${Math.round(value)} ${units[unit]}`;
 };
 
 // ---- Help for names typed without quotes ----
@@ -235,4 +279,4 @@ const caseSuggestion = async (conn, query, err) => {
   };
 };
 
-module.exports = { databaseSize, USER_SCHEMAS, serverVersion, routineFilter, objectCounts, listTables, listConstraints, listTriggers, caseSuggestion, quoteIdent, replaceInCode };
+module.exports = { databaseSize, runOnSideConnection, formatBytes, USER_SCHEMAS, serverVersion, routineFilter, objectCounts, listTables, listConstraints, listTriggers, caseSuggestion, quoteIdent, replaceInCode };

@@ -5,6 +5,7 @@ const Connection = require('../models/connectionModel');
 const { saveHistory } = require('./queryHistoryController');
 const { saveSlowQuery } = require('./slowQueryController');
 const { getConnection } = require('../connections/connectionManager');
+const pgCatalog = require('../utils/pgCatalog');
 require('dotenv').config();
 
 const checkAccess = (connection, user) => {
@@ -375,10 +376,8 @@ exports.getPostgresStats = async (req, res) => {
     const { conn } = await getConnection(connectionDoc);
     const database = req.query.database || connectionDoc.database;
     
-    const size = await conn.query(
-      `SELECT pg_size_pretty(pg_database_size($1)) AS size`,
-      [database]
-    );
+    // Cached size: the exact one is measured in the background at most every 15 minutes
+    const size = { rows: [{ size: pgCatalog.formatBytes((await pgCatalog.databaseSize(conn, database)).bytes) }] };
     const tables = await conn.query(`
       SELECT COUNT(*) FROM information_schema.tables
       WHERE table_schema = 'public'

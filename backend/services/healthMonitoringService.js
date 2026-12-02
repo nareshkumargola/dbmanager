@@ -7,6 +7,7 @@ const { getOracleMonitoringMetrics } = require('../utils/oracleMonitoringUtils')
 const { createHealthRunner, isUnreachableError } = require('./healthRound');
 const { collectDatabaseStats } = require('../utils/databaseStatsCollector');
 const { recordStatsSnapshot, BACKGROUND_GAP_MS } = require('../utils/databaseStatsHistory');
+const pgCatalog = require('../utils/pgCatalog');
 
 // Once an hour, keep the Overview card numbers of the connection's own database, so its
 // "vs last week" and "vs last hour" lines have history even when nobody opens the page.
@@ -252,7 +253,8 @@ const recordConnectionSnapshot = async (connDoc) => {
       const dbName = connDoc.database || 'postgres';
       const connCount = await conn.query('SELECT count(*) FROM pg_stat_activity');
       const maxConn = await conn.query('SHOW max_connections');
-      const dbSize = await conn.query(`SELECT pg_database_size($1) AS size_bytes`, [dbName]);
+      // Cached size: the exact one is measured in the background at most every 15 minutes
+      const dbSize = { rows: [{ size_bytes: (await pgCatalog.databaseSize(conn, dbName)).bytes }] };
       const tables = await conn.query(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'`);
       const stats = await conn.query(`SELECT * FROM pg_stat_database WHERE datname = $1`, [dbName]);
       const uptimeResult = await conn.query(

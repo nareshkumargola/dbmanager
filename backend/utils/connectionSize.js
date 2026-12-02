@@ -5,8 +5,12 @@
 //   MongoDB     sizeOnDisk of every database (listDatabases), or the connection's own database
 //   Oracle      segments of the login's schema
 
+const { runOnSideConnection } = require('./pgCatalog');
+
 const CACHE_MS = 5 * 60 * 1000;
 const cache = new Map();
+// A measurement already running is shared, so many pages asking at once start only one
+const inFlight = new Map();
 
 const MYSQL_SYSTEM = ['information_schema', 'performance_schema', 'mysql', 'sys'];
 const MONGO_SYSTEM = ['admin', 'local', 'config'];
@@ -22,7 +26,8 @@ const perDatabase = async (conn, type, connection) => {
   }
 
   if (type === 'postgresql') {
-    const { rows } = await conn.query(`
+    // Reads the files of every database: slow, so it runs on its own connection, not the shared pool
+    const { rows } = await runOnSideConnection(conn, `
       SELECT datname AS db,
              CASE WHEN has_database_privilege(datname, 'CONNECT') THEN pg_database_size(datname) END AS bytes
       FROM pg_database WHERE NOT datistemplate AND datallowconn`);
@@ -60,17 +65,26 @@ const connectionSize = async (conn, type, connection, allowed = null) => {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.value, cached: true };
 
-  let list = await perDatabase(conn, type, connection);
-  if (allowed && type !== 'oracle') list = list.filter((d) => allowed.includes(d.name));
-  const known = list.filter((d) => d.bytes !== null);
-  const value = {
-    sizeBytes: known.reduce((sum, d) => sum + d.bytes, 0),
-    databases: list.length,
-    unknown: list.length - known.length,
-    measuredAt: new Date().toISOString(),
-  };
-  cache.set(key, { at: Date.now(), value });
-  return value;
+  if (inFlight.has(key)) return inFlight.get(key);
+  const measuring = (async () => {
+    let list = await perDatabase(conn, type, connection);
+    if (allowed && type !== 'oracle') list = list.filter((d) => allowed.includes(d.name));
+    const known = list.filter((d) => d.bytes !== null);
+    const value = {
+      sizeBytes: known.reduce((sum, d) => sum + d.bytes, 0),
+      databases: list.length,
+      unknown: list.length - known.length,
+      measuredAt: new Date().toISOString(),
+    };
+    cache.set(key, { at: Date.now(), value });
+    return value;
+  })();
+  inFlight.set(key, measuring);
+  try {
+    return await measuring;
+  } finally {
+    inFlight.delete(key);
+  }
 };
 
 const forgetConnectionSize = (connectionId) => {

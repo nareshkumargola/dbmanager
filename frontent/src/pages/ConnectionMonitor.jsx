@@ -188,6 +188,9 @@ export default function ConnectionMonitor() {
   const [activeTab, setActiveTab] = useState(() => (searchParams.get('tab') === 'alerts' ? 'alerts' : 'overview'));
   const [toast, setToast] = useState(null);
   const latestRequest = useRef(0);
+  // True while a refresh is still waiting for the server; auto-refresh then skips its turn,
+  // so a slow database never gets a pile of overlapping requests
+  const refreshing = useRef(false);
 
   const view = VIEWS.find((v) => v.id === viewId) || VIEWS[0];
   const engine = conn?.type || metrics?.type || '';
@@ -218,6 +221,7 @@ export default function ConnectionMonitor() {
     if (!customReady) return;
     latestRequest.current += 1;
     const requestId = latestRequest.current;
+    refreshing.current = true;
     setLoading(true);
     const started = performance.now();
     const rangeQuery = new URLSearchParams({ range: view.range });
@@ -243,7 +247,10 @@ export default function ConnectionMonitor() {
         ? `The ${ENGINE_LABELS[engine] || 'database'} server did not answer: ${err.response?.data?.error || 'unknown error'}`
         : (err.response?.data?.message || 'Could not load the monitoring data.'));
     } finally {
-      if (requestId === latestRequest.current) setLoading(false);
+      if (requestId === latestRequest.current) {
+        setLoading(false);
+        refreshing.current = false;
+      }
     }
     API.get(`/monitor/${id}/tables?limit=10`).then((res) => { if (requestId === latestRequest.current) setTables(res.data.tables || []); }).catch(() => {});
     loadAlerts();
@@ -260,7 +267,9 @@ export default function ConnectionMonitor() {
   useEffect(() => { loadRef.current = load; }, [load]);
   useEffect(() => {
     if (!refreshEvery) return undefined;
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') loadRef.current(); }, refreshEvery * 1000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !refreshing.current) loadRef.current();
+    }, refreshEvery * 1000);
     return () => clearInterval(timer);
   }, [refreshEvery]);
 
