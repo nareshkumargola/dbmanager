@@ -500,6 +500,7 @@ function QueryEditorContent({ user, location }) {
             });
             const tEnd = performance.now();
             const data = res.data.results;
+            const truncated = res.data.truncated === true;
             let colList = [];
             if (Array.isArray(data) && data.length > 0 && typeof data[0] === 'object') {
               colList = Object.keys(data[0]);
@@ -518,7 +519,7 @@ function QueryEditorContent({ user, location }) {
               rowCount,
               affectedRows: data?.affectedRows,
               message: Array.isArray(data)
-                ? `${data.length} rows retrieved`
+                ? `${data.length} rows retrieved${truncated ? ' (first 100 rows only; add LIMIT or WHERE to narrow results)' : ''}`
                 : (data?.affectedRows !== undefined ? `${data.affectedRows} rows affected` : 'Success')
             };
           } catch (err) {
@@ -589,12 +590,13 @@ function QueryEditorContent({ user, location }) {
       const endTime = performance.now();
       const latency = endTime - startTime;
       setExecutionTime(latency.toFixed(1));
+      const truncated = res.data.truncated === true;
 
       // SELECT query — rows aayengi
       if (Array.isArray(data) && data.length > 0) {
         setColumns(Object.keys(data[0]));
         setResults(data);
-        setMessage(`${data.length} rows retrieved${isSelection ? ' (Executed selection)' : ''}`);
+        setMessage(`${data.length} rows retrieved${isSelection ? ' (Executed selection)' : ''}${truncated ? '. Showing the first 100 rows; add a LIMIT or WHERE clause to narrow the results' : ''}`);
       }
       // INSERT/UPDATE/DELETE — affected rows aayenge
       else if (data?.affectedRows !== undefined) {

@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Connection = require('../models/connectionModel');
 const { getConnection, testConnection, closeConnection, CONNECT_TIMEOUT_MS } = require('../connections/connectionManager');
-const { runPgEditorQuery } = require('../utils/pgEditorQuery');
+const { runPgEditorQueryDetailed } = require('../utils/pgEditorQuery');
 const { describeQueryError } = require('../utils/queryErrors');
 const { saveHistory } = require('./queryHistoryController');
 const { recordAppChange } = require('../services/changeLog');
@@ -985,6 +985,7 @@ exports.runQuery = async (req, res) => {
     const { conn, type } = await getConnection(connection, database);
     const startTime = Date.now();
     let results = [];
+    let resultsTruncated = false;
 
     const upperQuery = query ? query.toUpperCase() : '';
     const isStoredProcedureDDL =
@@ -1010,7 +1011,9 @@ exports.runQuery = async (req, res) => {
 
     else if (type === 'postgresql') {
       // With a time limit, so one heavy query cannot keep a shared connection busy
-      results = await runPgEditorQuery(conn, query);
+      const queryResult = await runPgEditorQueryDetailed(conn, query);
+      results = queryResult.results;
+      resultsTruncated = queryResult.truncated;
     }
 
     else if (type === 'mongodb') {
@@ -1227,7 +1230,7 @@ exports.runQuery = async (req, res) => {
       console.error('Failed to log slow query:', slowQueryErr.message);
     }
 
-    res.status(200).json({ success: true, results, executionTime });
+    res.status(200).json({ success: true, results, executionTime, truncated: resultsTruncated });
   } catch (err) {
     // Save failed history
     try {

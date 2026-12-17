@@ -19,7 +19,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const { Pool } = require('pg');
 const { describeQueryError, lineAndColumn } = require('../utils/queryErrors');
-const { runPgEditorQuery, toEditorResult } = require('../utils/pgEditorQuery');
+const { addDefaultRowLimit, runPgEditorQuery, runPgEditorQueryDetailed, toEditorResult } = require('../utils/pgEditorQuery');
 
 const PG_URL = process.env.TEST_PG_URL;
 const pgOnly = { skip: PG_URL ? false : 'set TEST_PG_URL to a throwaway PostgreSQL server' };
@@ -90,6 +90,43 @@ test('editor results: last result with columns, or rows changed', () => {
   assert.deepEqual(toEditorResult({ command: 'CREATE', fields: [], rows: [] }), []);
 });
 
+test('unbounded PostgreSQL SELECTs have a safe default row limit', () => {
+  assert.deepEqual(addDefaultRowLimit('SELECT * FROM ledgermaster;'), {
+    query: 'SELECT * FROM ledgermaster LIMIT 101;',
+    limited: true,
+  });
+  assert.deepEqual(addDefaultRowLimit('WITH ledger AS (SELECT * FROM ledgermaster) SELECT * FROM ledger'), {
+    query: 'WITH ledger AS (SELECT * FROM ledgermaster) SELECT * FROM ledger LIMIT 101',
+    limited: true,
+  });
+  assert.equal(addDefaultRowLimit("SELECT 'limit' AS note -- LIMIT 2\n;").limited, true);
+  assert.equal(addDefaultRowLimit('SELECT * FROM ledgermaster LIMIT 500').limited, false);
+  assert.equal(addDefaultRowLimit('SELECT 1; SELECT 2').limited, false);
+});
+
+test('the editor runner returns a truncated marker for results beyond its default limit', async () => {
+  let submittedQuery;
+  const fakePool = {
+    connect: async () => ({
+      query: async (query) => {
+        if (/^(SET|RESET) statement_timeout/.test(query)) return { rows: [] };
+        submittedQuery = query;
+        return {
+          command: 'SELECT',
+          fields: [{}],
+          rows: Array.from({ length: 101 }, (_, index) => ({ n: index + 1 })),
+        };
+      },
+      release: () => {},
+    }),
+  };
+
+  const result = await runPgEditorQueryDetailed(fakePool, 'SELECT generate_series(1, 150) AS n');
+  assert.equal(submittedQuery, 'SELECT generate_series(1, 150) AS n LIMIT 101');
+  assert.equal(result.results.length, 100);
+  assert.equal(result.truncated, true);
+});
+
 // ── Against a real (throwaway) PostgreSQL ──
 
 test('the reported query: missing ";" after line 1 is explained', pgOnly, async () => {
@@ -135,6 +172,15 @@ test('several statements show the last result, and updates report rows changed',
   await pool.query('CREATE TABLE IF NOT EXISTS qe_rows (n int)');
   await pool.query('TRUNCATE qe_rows; INSERT INTO qe_rows VALUES (1),(2),(3)');
   assert.deepEqual(await runPgEditorQuery(pool, 'update qe_rows set n = n + 1'), { affectedRows: 3 });
+});
+
+test('an unbounded SELECT returns at most 100 rows and reports truncation', pgOnly, async () => {
+  const pool = makePool();
+  const result = await runPgEditorQueryDetailed(pool, 'SELECT generate_series(1, 150) AS n');
+  assert.equal(result.results.length, 100);
+  assert.equal(result.results[0].n, 1);
+  assert.equal(result.results[99].n, 100);
+  assert.equal(result.truncated, true);
 });
 
 test('a full pool is reported as busy, not as a dead server', pgOnly, async () => {

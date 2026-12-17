@@ -6,6 +6,132 @@
 // the query, so the connection always comes back.
 
 const QUERY_TIMEOUT_SECONDS = Math.max(5, Number(process.env.QUERY_TIMEOUT_SECONDS) || 60);
+const MAX_RESULT_ROWS = 100;
+const FETCH_RESULT_ROWS = MAX_RESULT_ROWS + 1;
+
+const addDefaultRowLimit = (query) => {
+  let depth = 0;
+  let index = 0;
+  let lastCodeIndex = -1;
+  const topLevelWords = [];
+  const semicolons = [];
+
+  while (index < query.length) {
+    const char = query[index];
+    const next = query[index + 1];
+
+    if (char === '-' && next === '-') {
+      index += 2;
+      while (index < query.length && query[index] !== '\n') index += 1;
+      continue;
+    }
+
+    if (char === '/' && next === '*') {
+      let commentDepth = 1;
+      index += 2;
+      while (index < query.length && commentDepth > 0) {
+        if (query[index] === '/' && query[index + 1] === '*') {
+          commentDepth += 1;
+          index += 2;
+        } else if (query[index] === '*' && query[index + 1] === '/') {
+          commentDepth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      continue;
+    }
+
+    if (char === "'" || char === '"') {
+      const quote = char;
+      lastCodeIndex = index;
+      index += 1;
+      while (index < query.length) {
+        lastCodeIndex = index;
+        if (query[index] === quote) {
+          if (query[index + 1] === quote) {
+            lastCodeIndex = index + 1;
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        if (query[index] === '\\' && query[index + 1]) {
+          lastCodeIndex = index + 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      continue;
+    }
+
+    if (char === '$') {
+      const delimiter = query.slice(index).match(/^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/)?.[0];
+      if (delimiter) {
+        const closingIndex = query.indexOf(delimiter, index + delimiter.length);
+        const endIndex = closingIndex === -1 ? query.length : closingIndex + delimiter.length;
+        lastCodeIndex = endIndex - 1;
+        index = endIndex;
+        continue;
+      }
+    }
+
+    if (char === '(') {
+      depth += 1;
+      lastCodeIndex = index;
+      index += 1;
+      continue;
+    }
+    if (char === ')') {
+      depth = Math.max(0, depth - 1);
+      lastCodeIndex = index;
+      index += 1;
+      continue;
+    }
+    if (char === ';' && depth === 0) {
+      semicolons.push(index);
+      lastCodeIndex = index;
+      index += 1;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+
+    const word = query.slice(index).match(/^[A-Za-z_][A-Za-z0-9_$]*/)?.[0];
+    if (word) {
+      if (depth === 0) topLevelWords.push({ value: word.toUpperCase(), index });
+      lastCodeIndex = index + word.length - 1;
+      index += word.length;
+      continue;
+    }
+
+    lastCodeIndex = index;
+    index += 1;
+  }
+
+  const firstWord = topLevelWords[0]?.value;
+  const isSelect = firstWord === 'SELECT'
+    || (firstWord === 'WITH' && topLevelWords.some(({ value }) => value === 'SELECT'));
+  const hasMultipleStatements = semicolons.length > 1
+    || (semicolons.length === 1 && topLevelWords.some(({ index: wordIndex }) => wordIndex > semicolons[0]));
+  const hasExistingLimit = topLevelWords.some(({ value }) => value === 'LIMIT' || value === 'FETCH');
+  const hasUnsupportedClause = topLevelWords.some(({ value }) => value === 'INTO' || value === 'FOR');
+
+  if (!isSelect || hasMultipleStatements || hasExistingLimit || hasUnsupportedClause || lastCodeIndex < 0) {
+    return { query, limited: false };
+  }
+
+  const insertAt = semicolons[0] ?? lastCodeIndex + 1;
+  return {
+    query: `${query.slice(0, insertAt).trimEnd()} LIMIT ${FETCH_RESULT_ROWS}${query.slice(insertAt)}`,
+    limited: true,
+  };
+};
 
 // How full the pool was, so the error can say "busy" instead of "server unreachable"
 const poolState = (pool) => ({
@@ -28,7 +154,8 @@ const toEditorResult = (result) => {
   return last?.rows || [];
 };
 
-const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SECONDS } = {}) => {
+const runPgEditorQueryDetailed = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SECONDS } = {}) => {
+  const prepared = addDefaultRowLimit(query);
   let client;
   try {
     client = await pool.connect();
@@ -41,8 +168,11 @@ const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SE
   let broken;
   try {
     await client.query(`SET statement_timeout = ${Math.round(timeoutSeconds * 1000)}`);
-    const result = await client.query(query);
-    return toEditorResult(result);
+    const result = await client.query(prepared.query);
+    let results = toEditorResult(result);
+    const truncated = prepared.limited && Array.isArray(results) && results.length > MAX_RESULT_ROWS;
+    if (truncated) results = results.slice(0, MAX_RESULT_ROWS);
+    return { results, truncated };
   } catch (err) {
     err.timeoutSeconds = timeoutSeconds;
     throw err;
@@ -57,4 +187,17 @@ const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SE
   }
 };
 
-module.exports = { runPgEditorQuery, toEditorResult, poolState, QUERY_TIMEOUT_SECONDS };
+const runPgEditorQuery = async (pool, query, options) => {
+  const { results } = await runPgEditorQueryDetailed(pool, query, options);
+  return results;
+};
+
+module.exports = {
+  addDefaultRowLimit,
+  runPgEditorQuery,
+  runPgEditorQueryDetailed,
+  toEditorResult,
+  poolState,
+  QUERY_TIMEOUT_SECONDS,
+  MAX_RESULT_ROWS,
+};

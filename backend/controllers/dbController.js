@@ -6,6 +6,7 @@ const { saveHistory } = require('./queryHistoryController');
 const { saveSlowQuery } = require('./slowQueryController');
 const { getConnection } = require('../connections/connectionManager');
 const pgCatalog = require('../utils/pgCatalog');
+const { runPgEditorQueryDetailed } = require('../utils/pgEditorQuery');
 require('dotenv').config();
 
 const checkAccess = (connection, user) => {
@@ -428,26 +429,12 @@ exports.runPostgresQuery = async (req, res) => {
     // Execution time track karo
     const startTime = Date.now();
     
-    const result = await conn.query(query);
+    const result = await runPgEditorQueryDetailed(conn, query);
     const executionTime = Date.now() - startTime;
-    
-    // Rows count karo
-    let results;
-    let rowsAffected = 0;
-    
-    if (Array.isArray(result)) {
-      results = result.map(r => r.rows);
-      rowsAffected = result.reduce((acc, r) => acc + (r.rowCount || 0), 0);
-    } else if (result.command === 'SELECT') {
-      results = result.rows;
-      rowsAffected = result.rows.length;
-    } else {
-      results = {
-        affectedRows: result.rowCount !== null ? result.rowCount : 0,
-        command: result.command
-      };
-      rowsAffected = result.rowCount || 0;
-    }
+    const { results, truncated } = result;
+    const rowsAffected = Array.isArray(results)
+      ? results.length
+      : results.affectedRows || 0;
     
     // Success history save karo
     await saveHistory(
@@ -481,7 +468,7 @@ exports.runPostgresQuery = async (req, res) => {
     // Slow query check karo — 100ms se zyada?
     await saveSlowQuery(connectionId, req.user.id, query, executionTime, rowsAffected, req.app.get('io'));
     
-    res.status(200).json({ success: true, results });
+    res.status(200).json({ success: true, results, truncated });
   } catch (err) {
     // Error history save karo
     try {
