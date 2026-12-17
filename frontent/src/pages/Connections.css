@@ -1100,3 +1100,15 @@ html.dark .cx-cloud-note { color: #a5f3fc; background: rgba(34, 211, 238, 0.1); 
   .cx-cloud-card:hover,
   .cx-cloud-service:hover:not(:disabled) { transform: none; }
 }
+
+/* "Reach the database": directly or through a DMS Agent */
+.cx-agent-pick { display: block; }
+.cx-agent-select { width: 100%; height: 42px; padding: 0 12px; border-radius: 12px; border: 1px solid #d9e5f5; background: #f5f9ff; font-size: 13px; font-weight: 600; color: #0b1b4d; outline: none; cursor: pointer; transition: border-color 0.2s, box-shadow 0.2s; }
+.cx-agent-select:focus { background: #fff; border-color: #12b5c9; box-shadow: 0 0 0 4px rgba(18, 181, 201, 0.12); }
+.cx-agent-pick.is-compact .cx-agent-select { height: 36px; border-radius: 8px; font-size: 12px; border-color: #d1d5db; background: #fff; }
+.cx-agent-hint { margin-top: 6px; font-size: 12px; line-height: 1.5; color: #64748b; }
+.cx-agent-pick.is-compact .cx-agent-hint { font-size: 11px; }
+.cx-agent-link { font-weight: 700; color: #4f46e5; text-decoration: underline; cursor: pointer; }
+html.dark .cx-agent-select { background: #0f172a !important; border-color: #334155 !important; color: #e2e8f0 !important; }
+html.dark .cx-agent-hint { color: #94a3b8; }
+html.dark .cx-agent-link { color: #a5b4fc; }

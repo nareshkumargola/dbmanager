@@ -36,6 +36,37 @@ const COLOR_THEMES = [
 const THEME_KEYS = COLOR_THEMES.map((theme) => theme.key);
 
 // Small outline icons for the Add Connection labels
+// Engines a DMS Agent can reach
+const AGENT_TYPES = ['mysql', 'postgresql'];
+
+// "Reach the database": directly from the DMS server, or through an agent on the client's network
+function AgentPicker({ id, value, options, isAdmin, onChange, onManage, compact = false }) {
+  const chosen = options.find((a) => String(a._id) === String(value));
+  return (
+    <div className={`cx-agent-pick ${compact ? 'is-compact' : ''}`}>
+      <label className={compact ? 'block text-xs font-bold text-gray-700 mb-1' : 'cx-label'} htmlFor={id}>
+        {!compact && <svg viewBox="0 0 24 24" aria-hidden="true">{FIELD_ICONS.host}</svg>}
+        <span>Reach the <em>database</em></span>
+      </label>
+      <select id={id} className="cx-agent-select" value={value || ''} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Directly from the DMS server</option>
+        {options.map((a) => (
+          <option key={a._id} value={a._id}>
+            Through agent: {a.name}{a.hostname ? ` (${a.hostname})` : ''}{a.online ? '' : ' (offline)'}
+          </option>
+        ))}
+      </select>
+      <p className="cx-agent-hint">
+        {chosen
+          ? <>Host and port are as seen from <b>{chosen.hostname || chosen.name}</b>, for example a 192.168.x.x address.{!chosen.online && ' This agent is offline right now, so the test will fail until it reconnects.'}</>
+          : options.length
+            ? 'Pick an agent when the database is on a client network the DMS server cannot reach.'
+            : <>No agents yet. {isAdmin ? <button type="button" className="cx-agent-link" onClick={onManage}>Invite a client</button> : 'Ask an admin to invite a client'} to reach databases on their network without a VPN.</>}
+      </p>
+    </div>
+  );
+}
+
 const FIELD_ICONS = {
   name: <path d="M10 14a4 4 0 005.66 0l3-3a4 4 0 00-5.66-5.66l-1 1M14 10a4 4 0 00-5.66 0l-3 3a4 4 0 005.66 5.66l1-1" />,
   type: <><ellipse cx="12" cy="6" rx="7" ry="3" /><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3" /></>,
@@ -385,7 +416,8 @@ export default function Connections() {
       connectionString: conn.connectionString || '',
       ssl: !!conn.ssl,
       caCertificate: conn.caCertificate || '',
-      accessMode: conn.accessMode || 'readwrite'
+      accessMode: conn.accessMode || 'readwrite',
+      agent: conn.agent ? String(conn.agent) : '',
     });
     setEditConnError('');
     setEditConnTestResult(null);
@@ -432,9 +464,22 @@ export default function Connections() {
     connectionString: '',
     ssl: false,
     accessMode: 'readwrite',
+    agent: '',
   });
 
   const [mongoMode, setMongoMode] = useState('structured');
+
+  // DMS Agents a connection can go through (installed ones), loaded when a form opens
+  const [agentOptions, setAgentOptions] = useState([]);
+  const agentFormOpen = showForm || Boolean(editConnectionModalConn);
+  useEffect(() => {
+    if (!agentFormOpen) return undefined;
+    let active = true;
+    API.get('/agents/options')
+      .then((res) => { if (active) setAgentOptions(res.data.agents || []); })
+      .catch(() => { if (active) setAgentOptions([]); });
+    return () => { active = false; };
+  }, [agentFormOpen]);
 
   useEffect(() => {
     let active = true;
@@ -543,6 +588,8 @@ export default function Connections() {
     const cloudFields = isCloudTab && cloudService
       ? { cloudProvider: cloudProvider.key, cloudService: cloudService.label, caCertificate: cloudCa }
       : {};
+    // Agents reach MySQL and PostgreSQL on a client's network; cloud databases go direct
+    const agentField = { agent: !isCloudTab && AGENT_TYPES.includes(form.type) && form.agent ? form.agent : null };
     if (form.type === 'mongodb' && mongoMode === 'structured') {
       let uri = 'mongodb://';
       if (form.username && form.password) {
@@ -554,9 +601,9 @@ export default function Connections() {
       if (form.database) {
         uri += `/${form.database}`;
       }
-      return { ...form, ...cloudFields, connectionString: uri };
+      return { ...form, ...cloudFields, ...agentField, connectionString: uri };
     }
-    return { ...form, ...cloudFields };
+    return { ...form, ...cloudFields, ...agentField };
   };
 
   // Connection test karo
@@ -595,7 +642,7 @@ export default function Connections() {
       setForm({
         name: '', type: 'mysql', host: 'localhost',
         port: '3306', username: 'root', password: '',
-        database: '', connectionString: '', accessMode: 'readwrite',
+        database: '', connectionString: '', accessMode: 'readwrite', agent: '',
       });
       fetchConnections();
     } catch (err) {
@@ -899,6 +946,21 @@ export default function Connections() {
                   </svg>
                   All Connection Query
                 </button>
+                {user?.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/agents')}
+                    className="cx-btn-ghost"
+                    title="Reach databases on client networks without a VPN"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3" y="4" width="18" height="7" rx="2" />
+                      <rect x="3" y="13" width="18" height="7" rx="2" />
+                      <path d="M7 7.5h.01M7 16.5h.01" />
+                    </svg>
+                    Agents
+                  </button>
+                )}
                 {hasPermission('connections') && (
                   <button
                     type="button"
@@ -1252,6 +1314,18 @@ export default function Connections() {
                   />
                   <p className="cx-cloud-hint">{cloudProvider.caHint}</p>
                 </div>
+              )}
+
+              {/* Reach the database: directly, or through a DMS Agent on the client's network */}
+              {!isCloudTab && AGENT_TYPES.includes(form.type) && (
+                <AgentPicker
+                  id="cx-field-agent"
+                  value={form.agent}
+                  options={agentOptions}
+                  isAdmin={user?.role === 'admin'}
+                  onChange={(agent) => setForm({ ...form, agent })}
+                  onManage={() => navigate('/agents')}
+                />
               )}
 
               {/* Connection Access Mode */}
@@ -1920,6 +1994,19 @@ export default function Connections() {
                     The password is hidden as ****. Leave it to keep the current one. If you change the host, enter the password again.
                   </p>
                 </div>
+              )}
+
+              {/* Reach the database: directly, or through a DMS Agent */}
+              {!editConnectionModalConn.cloudProvider && AGENT_TYPES.includes(editConnForm.type) && (
+                <AgentPicker
+                  id="cx-edit-agent"
+                  compact
+                  value={editConnForm.agent}
+                  options={agentOptions}
+                  isAdmin={user?.role === 'admin'}
+                  onChange={(agent) => setEditConnForm({ ...editConnForm, agent })}
+                  onManage={() => navigate('/agents')}
+                />
               )}
 
               {/* Connection Access Mode */}

@@ -46,6 +46,20 @@ const describeQueryError = (err, ctx = {}) => {
   const query = ctx.query || '';
   const where = ctx.host ? `${ctx.host}${ctx.port ? `:${ctx.port}` : ''}` : 'the database server';
 
+  // ── Through a DMS Agent ──
+  if (code === 'AGENT_OFFLINE') {
+    return {
+      reason: message,
+      hint: "Start the agent on the client's server (service 'allatone-agent' on Linux, task 'AllatoneAgent' on Windows) and check that server can reach the DMS. Admins see its status under Agents.",
+    };
+  }
+  if (code === 'AGENT_TARGET_FAILED') {
+    return {
+      reason: message,
+      hint: "Check the host and port as seen from the agent's server, that the database is running, and that the address is in the agent's allow-list.",
+    };
+  }
+
   // ── Could not get a connection ──
   if (/timeout exceeded when trying to connect|Connection terminated due to connection timeout/i.test(message)
     || ['ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes(code)) {

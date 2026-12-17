@@ -5,6 +5,35 @@ const {
   CERTIFICATE_ERROR, cloudConfigError, isCertificateError, mongoTlsOptions, oracleConnectOptions, tlsOptions,
 } = require('./connectionTls');
 const { decryptSecret } = require('../utils/connectionSecrets');
+const agentHub = require('../services/agentHub');
+
+const AGENT_ENGINES = ['mysql', 'postgresql'];
+const defaultPort = (type) => (type === 'mysql' ? 3306 : type === 'postgresql' ? 5432 : null);
+
+const agentNameOf = async (agentId) => {
+  const Agent = require('../models/agentModel');
+  return Agent.findById(agentId).select('name revokedAt').lean();
+};
+
+// A connection reached through a DMS Agent: the driver connects to a local tunnel port, and the
+// agent on the client's network opens the real host:port. Checked first, so a wrong address
+// or an agent that is offline gives a clear message.
+const throughAgent = async (config) => {
+  if (!config.agent) return config;
+  if (!AGENT_ENGINES.includes(config.type)) {
+    throw new Error('Agents can reach MySQL and PostgreSQL databases for now.');
+  }
+  const agent = await agentNameOf(config.agent);
+  if (!agent || agent.revokedAt) {
+    const err = new Error('The agent chosen for this connection was removed. Edit the connection and pick another one.');
+    err.code = 'AGENT_OFFLINE';
+    throw err;
+  }
+  const port = config.port || defaultPort(config.type);
+  await agentHub.probeTarget(config.agent, config.host, port, agent.name);
+  const endpoint = await agentHub.tunnelEndpoint(config.agent, config.host, port, agent.name);
+  return { ...config, host: endpoint.host, port: endpoint.port, agentTarget: `${config.host}:${port}` };
+};
 
 // Active connections store karo — memory mein
 const activeConnections = new Map();
@@ -61,6 +90,12 @@ const connectPostgreSQL = async (config) => {
   }
 
   const pool = new Pool(poolConfig);
+  // An idle connection that the server (or an agent's tunnel) closes is reported here. Without a
+  // listener Node treats it as an uncaught error and the whole app server stops. The pool drops
+  // that connection and opens a new one when it is next needed.
+  pool.on('error', (err) => {
+    console.warn(`PostgreSQL idle connection to ${config.agentTarget || `${config.host}:${config.port}`} closed: ${err.message}`);
+  });
 
   // Verify connection by connecting a client and releasing it immediately
   const client = await pool.connect();
@@ -96,6 +131,12 @@ const getConnection = async (connectionDoc, targetDatabase = null) => {
   const targetDb = targetDatabase || connectionDoc.database;
   const key = `${connectionDoc._id.toString()}${targetDb ? `_${targetDb}` : ''}`;
 
+  // Through an agent that is not connected right now: say so, instead of a dropped connection
+  if (connectionDoc.agent && !agentHub.isOnline(connectionDoc.agent)) {
+    const agent = await agentNameOf(connectionDoc.agent);
+    throw new agentHub.AgentOfflineError(agent?.name);
+  }
+
   // Pehle se connected hai?
   if (activeConnections.has(key)) {
     const cached = activeConnections.get(key);
@@ -114,12 +155,13 @@ const getConnection = async (connectionDoc, targetDatabase = null) => {
   }
 
   // Connection config prepare karo
-  const configToUse = connectionDoc.toObject ? connectionDoc.toObject() : { ...connectionDoc };
+  let configToUse = connectionDoc.toObject ? connectionDoc.toObject() : { ...connectionDoc };
   configToUse.password = decryptSecret(configToUse.password);
   configToUse.connectionString = decryptSecret(configToUse.connectionString);
   if (targetDb && configToUse.type !== 'oracle') {
     configToUse.database = targetDb;
   }
+  configToUse = await throughAgent(configToUse);
 
   // Naya connection banao
   let conn;
@@ -152,6 +194,7 @@ const testConnection = async (config) => {
     if (problem) return { success: false, message: problem };
   }
   try {
+    config = await throughAgent(config);
     switch (config.type) {
       case 'mysql': {
         const pool = await connectMySQL(config);

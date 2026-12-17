@@ -1,0 +1,143 @@
+/* ===== Agents (admin) ===== */
+.ag-page { padding: 20px clamp(16px, 3vw, 32px) 32px; }
+.ag-badge { width: 46px; height: 46px; flex-shrink: 0; display: grid; place-items: center; border-radius: 14px; color: #fff; background: #4f46e5; box-shadow: 0 10px 20px -10px rgba(79, 70, 229, 0.8); }
+.ag-badge svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+
+.ag-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; }
+.ag-steps li { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 14px; border: 1px solid #e0e7ff; background: #f5f7ff; font-size: 12.5px; color: #475569; }
+.ag-steps b { width: 24px; height: 24px; flex-shrink: 0; display: grid; place-items: center; border-radius: 8px; font-size: 12px; color: #fff; background: #4f46e5; }
+.ag-steps strong { display: block; font-size: 13px; color: #1e1b4b; }
+
+.ag-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; font-weight: 600; }
+.ag-alert button { font-size: 16px; line-height: 1; opacity: 0.6; cursor: pointer; }
+.ag-alert.is-ok { color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; }
+.ag-alert.is-bad { color: #be123c; background: #fff1f2; border: 1px solid #fecdd3; }
+
+.ag-summary { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; }
+.ag-summary span { padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
+.ag-summary .is-online { color: #047857; background: #ecfdf5; }
+.ag-summary .is-offline { color: #475569; background: #f1f5f9; }
+.ag-summary .is-waiting { color: #b45309; background: #fffbeb; }
+
+.ag-state { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.ag-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.ag-state.is-online { color: #047857; background: #ecfdf5; }
+.ag-state.is-online::before { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2); }
+.ag-state.is-offline { color: #b91c1c; background: #fef2f2; }
+.ag-state.is-waiting { color: #b45309; background: #fffbeb; }
+.ag-state.is-expired, .ag-state.is-revoked { color: #64748b; background: #f1f5f9; }
+
+.ag-allow { display: flex; flex-wrap: wrap; gap: 4px; max-width: 280px; }
+.ag-allow code { padding: 2px 7px; border-radius: 6px; font-size: 11px; color: #3730a3; background: #eef2ff; }
+.ag-warn { font-size: 11.5px; font-weight: 700; color: #b45309; }
+
+.ag-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.ag-act { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border-radius: 9px; border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+.ag-act svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ag-act:hover { color: #fff; background: #4f46e5; border-color: #4f46e5; }
+.ag-act.is-warn { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+.ag-act.is-warn:hover { color: #fff; background: #d97706; border-color: #d97706; }
+.ag-act.is-danger { width: 32px; padding: 0; justify-content: center; color: #be123c; background: #fff1f2; border-color: #fecdd3; }
+.ag-act.is-danger:hover { color: #fff; background: #e11d48; border-color: #e11d48; }
+.ag-act:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
+
+.ag-modal { max-width: 520px; }
+.ag-modal-title { font-size: 18px; font-weight: 800; }
+.ag-modal-sub { margin: 4px 0 14px; font-size: 13px; color: #64748b; }
+.ag-modal-note { margin-top: 10px; font-size: 12px; color: #64748b; }
+.ag-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.ag-link { display: flex; gap: 8px; align-items: center; }
+.ag-link code { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; font-size: 12.5px; word-break: break-all; line-height: 1.5; }
+
+html.dark .ag-steps li { background: rgba(79, 70, 229, 0.1); border-color: rgba(99, 102, 241, 0.3); color: #cbd5e1; }
+html.dark .ag-steps strong { color: #e0e7ff; }
+html.dark .ag-summary .is-online, html.dark .ag-state.is-online, html.dark .ag-alert.is-ok { color: #6ee7b7; background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); }
+html.dark .ag-summary .is-offline, html.dark .ag-state.is-expired, html.dark .ag-state.is-revoked { color: #cbd5e1; background: #1e293b; }
+html.dark .ag-state.is-offline, html.dark .ag-alert.is-bad { color: #fda4af; background: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.35); }
+html.dark .ag-summary .is-waiting, html.dark .ag-state.is-waiting { color: #fcd34d; background: rgba(245, 158, 11, 0.14); }
+html.dark .ag-allow code, html.dark .ag-link code { color: #c7d2fe; background: rgba(99, 102, 241, 0.16); border-color: rgba(99, 102, 241, 0.4); }
+html.dark .ag-act { color: #a5b4fc; background: rgba(99, 102, 241, 0.16); border-color: rgba(99, 102, 241, 0.4); }
+html.dark .ag-act.is-warn { color: #fcd34d; background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.35); }
+html.dark .ag-act.is-danger { color: #fda4af; background: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.38); }
+html.dark .ag-modal-sub, html.dark .ag-modal-note { color: #94a3b8; }
+
+@media (max-width: 760px) {
+  .ag-steps { grid-template-columns: minmax(0, 1fr); }
+  .ag-act span { display: none; }
+  .ag-act { width: 32px; padding: 0; justify-content: center; }
+}
+
+/* ===== Agent setup page (public link) ===== */
+.agj-page { min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 48px 16px; background: radial-gradient(1200px 500px at 50% -10%, #e0e7ff 0%, #f8fafc 60%); font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif; color: #0f172a; }
+.agj-card { width: 100%; max-width: 720px; padding: 28px; border-radius: 22px; background: #fff; border: 1px solid #e2e8f0; box-shadow: 0 30px 60px -30px rgba(15, 23, 42, 0.35); }
+.agj-logo { height: 30px; margin-bottom: 18px; }
+.agj-title { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.25; }
+.agj-title span { color: #4f46e5; }
+.agj-sub { margin: 8px 0 20px; font-size: 14px; line-height: 1.6; color: #475569; }
+.agj-tabs { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 16px; border-radius: 12px; background: #f1f5f9; }
+.agj-tabs button { height: 34px; padding: 0 16px; border-radius: 9px; font-size: 13px; font-weight: 700; color: #64748b; cursor: pointer; }
+.agj-tabs button.is-active { color: #4338ca; background: #fff; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12); }
+.agj-label { display: block; margin-bottom: 6px; font-size: 12.5px; font-weight: 700; color: #334155; }
+.agj-label em { font-style: normal; font-weight: 600; color: #94a3b8; }
+.agj-input { width: 100%; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; outline: none; }
+.agj-input:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15); }
+.agj-hint { margin: 6px 0 16px; font-size: 12px; color: #64748b; }
+.agj-cmd { border-radius: 14px; overflow: hidden; background: #0f172a; }
+.agj-cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: 12px; font-weight: 600; color: #94a3b8; border-bottom: 1px solid #1e293b; }
+.agj-cmd-head button { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 700; color: #fff; background: #4f46e5; cursor: pointer; }
+.agj-cmd-head button:hover { background: #4338ca; }
+.agj-cmd pre { margin: 0; padding: 14px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.6; color: #e2e8f0; }
+.agj-state { display: flex; flex-direction: column; gap: 4px; margin: 16px 0 8px; padding: 14px 16px; border-radius: 14px; font-size: 13.5px; line-height: 1.5; }
+.agj-state strong { font-size: 15px; }
+.agj-state.is-ok { color: #065f46; background: #ecfdf5; border: 1px solid #a7f3d0; }
+.agj-state.is-warn { color: #92400e; background: #fffbeb; border: 1px solid #fde68a; }
+.agj-state.is-bad { color: #9f1239; background: #fff1f2; border: 1px solid #fecdd3; }
+.agj-state.is-wait { flex-direction: row; align-items: center; gap: 10px; color: #3730a3; background: #eef2ff; border: 1px solid #c7d2fe; }
+.agj-spinner { width: 16px; height: 16px; flex-shrink: 0; border: 2px solid #c7d2fe; border-top-color: #4f46e5; border-radius: 50%; animation: agjSpin 0.8s linear infinite; }
+@keyframes agjSpin { to { transform: rotate(360deg); } }
+.agj-muted { font-size: 12px; color: #94a3b8; }
+
+html.dark .agj-page { background: radial-gradient(1200px 500px at 50% -10%, #1e1b4b 0%, #020617 60%); color: #e2e8f0; }
+html.dark .agj-card { background: #0f172a; border-color: #1e293b; }
+html.dark .agj-sub, html.dark .agj-hint { color: #94a3b8; }
+html.dark .agj-title span { color: #a5b4fc; }
+html.dark .agj-tabs { background: #1e293b; }
+html.dark .agj-tabs button.is-active { color: #c7d2fe; background: #0f172a; }
+html.dark .agj-label { color: #cbd5e1; }
+html.dark .agj-input { background: #020617 !important; border-color: #334155 !important; color: #e2e8f0 !important; }
+html.dark .agj-cmd { background: #020617; border: 1px solid #1e293b; }
+html.dark .agj-state.is-ok { color: #6ee7b7; background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.35); }
+html.dark .agj-state.is-warn { color: #fcd34d; background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35); }
+html.dark .agj-state.is-bad { color: #fda4af; background: rgba(244, 63, 94, 0.12); border-color: rgba(244, 63, 94, 0.35); }
+html.dark .agj-state.is-wait { color: #c7d2fe; background: rgba(99, 102, 241, 0.14); border-color: rgba(99, 102, 241, 0.35); }
+
+@media (max-width: 560px) {
+  .agj-page { padding: 16px; }
+  .agj-card { padding: 20px 16px; }
+  .agj-title { font-size: 20px; }
+}
+
+/* Links to the guides on the Agents page */
+.ag-guide { margin: -4px 0 14px; font-size: 13px; color: #64748b; }
+.ag-guide button { font-weight: 700; color: #4f46e5; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+html.dark .ag-guide { color: #94a3b8; }
+html.dark .ag-guide button { color: #a5b4fc; }
+
+/* Questions on the setup page */
+.agj-faq { margin-top: 26px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+.agj-faq h2 { margin: 0 0 8px; font-size: 18px; font-weight: 800; }
+.agj-faq details { border-bottom: 1px solid #eef2f6; }
+.agj-faq summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 2px; font-size: 14.5px; font-weight: 700; cursor: pointer; }
+.agj-faq summary::-webkit-details-marker { display: none; }
+.agj-faq summary::after { content: '+'; font-size: 20px; font-weight: 600; line-height: 1; color: #4f46e5; }
+.agj-faq details[open] summary::after { content: '–'; }
+.agj-faq summary:focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; border-radius: 6px; }
+.agj-faq p { margin: 0 0 10px; font-size: 13.5px; line-height: 1.6; color: #475569; }
+.agj-faq-cmd { margin-bottom: 14px; }
+.agj-faq-tabs { display: inline-flex; gap: 4px; }
+.agj-faq-tabs button { height: 26px !important; padding: 0 10px !important; background: transparent !important; color: #94a3b8 !important; border: 1px solid #334155; }
+.agj-faq-tabs button.is-active { color: #fff !important; background: #334155 !important; }
+html.dark .agj-faq { border-color: #1e293b; }
+html.dark .agj-faq details { border-color: #1e293b; }
+html.dark .agj-faq p { color: #94a3b8; }
+html.dark .agj-faq summary::after { color: #a5b4fc; }

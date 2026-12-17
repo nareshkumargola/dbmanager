@@ -30,6 +30,8 @@ const ConnectionBackup = lazyPage(() => import('./pages/ConnectionBackup'));
 const HelpDocs = lazyPage(() => import('./pages/HelpDocs'));
 const SystemStatus = lazyPage(() => import('./pages/SystemStatus'));
 const LegalPolicies = lazyPage(() => import('./pages/LegalPolicies'));
+const Agents = lazyPage(() => import('./pages/Agents'));
+const AgentJoin = lazyPage(() => import('./pages/AgentJoin'));
 
 // Protected Route
 function ProtectedRoute({ children }) {
@@ -76,6 +78,8 @@ function AppRoutes() {
         <Route path="/forgot-password" element={
           <PublicRoute><ForgotPassword /></PublicRoute>
         } />
+        {/* Setup link for a DMS Agent: opened by a client's IT team, signed in or not */}
+        <Route path="/agent/join/:code" element={<AgentJoin />} />
         <Route path="/reset-password/:token" element={
           <PublicRoute><ResetPassword /></PublicRoute>
         } />
@@ -104,6 +108,7 @@ function AppRoutes() {
           <Route path="/help-docs" element={<HelpDocs />} />
           <Route path="/status" element={<SystemStatus />} />
           <Route path="/legal-policies" element={<LegalPolicies />} />
+          <Route path="/agents" element={<Agents />} />
         </Route>
         {/* 404 */}
         <Route path="*" element={
