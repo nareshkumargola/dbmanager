@@ -508,6 +508,7 @@ export default function ConnectionDashboard() {
   const [suggestionsActiveIndex, setSuggestionsActiveIndex] = useState(0);
   const [suggestionsPosition, setSuggestionsPosition] = useState({ top: 0, left: 0 });
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const suggestionReplacementRef = useRef({ start: 0, end: 0 });
 
   const sqlKeywords = [
     'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'ON', 'AND', 'OR',
@@ -711,6 +712,10 @@ export default function ConnectionDashboard() {
     if (lastWordMatch) {
       const typedWord = lastWordMatch[1].replace(/[`"']/g, '');
       if (typedWord.length >= 1) {
+        suggestionReplacementRef.current = {
+          start: selectionEnd - lastWordMatch[1].length,
+          end: selectionEnd
+        };
         const isTableContext = /\b(?:FROM|JOIN|UPDATE|INTO|TABLE)\s+[`"A-Za-z0-9_$.]*$/i.test(textBeforeCursor);
         const objectTables = objects?.result?.tables || [];
         const tables = [
@@ -736,26 +741,23 @@ export default function ConnectionDashboard() {
     setShowSuggestions(false);
   };
 
-  const insertSuggestion = (textareaRefToUse) => {
+  const insertSuggestion = (textareaRefToUse, selectedSuggestionOverride) => {
     const textarea = textareaRefToUse.current;
     if (!textarea || suggestions.length === 0) return;
     const val = textarea.value;
-    const selectionEnd = textarea.selectionEnd;
-    const textBeforeCursor = val.substring(0, selectionEnd);
-    const lastWordMatch = textBeforeCursor.match(/([a-zA-Z_0-9]+)$/);
-    if (lastWordMatch) {
-      const typedWord = lastWordMatch[1];
-      const selectedSuggestion = suggestions[suggestionsActiveIndex];
-      const before = val.substring(0, selectionEnd - typedWord.length);
-      const after = val.substring(selectionEnd);
-      setQuery(before + selectedSuggestion + ' ' + after);
-      setShowSuggestions(false);
-      setTimeout(() => {
-        textarea.focus();
-        const newCursorPos = before.length + selectedSuggestion.length + 1;
-        textarea.setSelectionRange(newCursorPos, newCursorPos);
-      }, 0);
-    }
+    const selectedSuggestion = selectedSuggestionOverride ?? suggestions[suggestionsActiveIndex];
+    if (!selectedSuggestion) return;
+    const start = suggestionReplacementRef.current.start;
+    const end = suggestionReplacementRef.current.end;
+    const before = val.substring(0, start);
+    const after = val.substring(end);
+    setQuery(before + selectedSuggestion + ' ' + after);
+    setShowSuggestions(false);
+    setTimeout(() => {
+      textarea.focus();
+      const newCursorPos = before.length + String(selectedSuggestion).length + 1;
+      textarea.setSelectionRange(newCursorPos, newCursorPos);
+    }, 0);
   };
 
   const handleCopyQueryText = async (textareaRefToUse) => {
@@ -5328,8 +5330,7 @@ export default function ConnectionDashboard() {
                                   <div
                                     key={cand}
                                     onClick={() => {
-                                      setSuggestionsActiveIndex(idx);
-                                      setTimeout(() => insertSuggestion(textareaRef), 0);
+                                      insertSuggestion(textareaRef, cand);
                                     }}
                                     className={`px-3 py-1.5 cursor-pointer flex items-center justify-between ${idx === suggestionsActiveIndex
                                         ? 'bg-[#0d9da4] text-white'
@@ -5624,8 +5625,7 @@ export default function ConnectionDashboard() {
                                         <div
                                           key={cand}
                                           onClick={() => {
-                                            setSuggestionsActiveIndex(idx);
-                                            setTimeout(() => insertSuggestion(fullscreenTextareaRef), 0);
+                                            insertSuggestion(fullscreenTextareaRef, cand);
                                           }}
                                           className={`px-3 py-1.5 cursor-pointer flex items-center justify-between ${idx === suggestionsActiveIndex
                                               ? 'bg-[#0d9da4] text-white'

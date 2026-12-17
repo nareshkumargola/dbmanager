@@ -189,6 +189,7 @@ function QueryEditorContent({ user, location }) {
   const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [dbTables, setDbTables] = useState([]);
+  const suggestionReplacementRef = useRef({ start: 0, end: 0 });
 
   // Smart Index Advisor & Latency Tracking state
   const [executionTime, setExecutionTime] = useState(null);
@@ -743,6 +744,10 @@ function QueryEditorContent({ user, location }) {
       const textBeforeCursor = val.substring(0, cursorIdx);
       const token = textBeforeCursor.match(/[`"A-Za-z0-9_$.]+$/)?.[0] || '';
       const expectsTable = /\b(?:FROM|JOIN|UPDATE|INTO|TABLE)\s+[`"A-Za-z0-9_$.]*$/i.test(textBeforeCursor);
+      suggestionReplacementRef.current = {
+        start: cursorIdx - token.length,
+        end: cursorIdx
+      };
       const candidates = expectsTable ? dbTables : [...SQL_KEYWORDS, ...dbTables];
       const normalizedToken = token.replace(/^[`"]/, '').toLowerCase();
       const matches = Array.from(new Set(candidates)).filter(candidate => {
@@ -763,20 +768,16 @@ function QueryEditorContent({ user, location }) {
 
   const selectSuggestion = (selectedToken) => {
     if (textareaRef.current) {
-      const cursorIdx = textareaRef.current.selectionStart;
-      const textBeforeCursor = query.substring(0, cursorIdx);
-      const textAfterCursor = query.substring(cursorIdx);
-
-      const token = textBeforeCursor.match(/[`"A-Za-z0-9_$.]+$/)?.[0] || '';
-      const newTextBefore = textBeforeCursor.slice(0, textBeforeCursor.length - token.length) + selectedToken;
-      const newQuery = newTextBefore + textAfterCursor;
+      const start = suggestionReplacementRef.current.start;
+      const end = suggestionReplacementRef.current.end;
+      const newQuery = query.substring(0, start) + selectedToken + query.substring(end);
       setQuery(newQuery);
       setShowSuggestions(false);
       
       setTimeout(() => {
         if (textareaRef.current) {
           textareaRef.current.focus();
-          const newCursorPos = newTextBefore.length;
+          const newCursorPos = start + String(selectedToken).length;
           textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
         }
       }, 50);
@@ -1636,6 +1637,7 @@ function QueryEditorContent({ user, location }) {
                         <button
                           key={s}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => selectSuggestion(s)}
                           className={`w-full px-3 py-1.5 text-left text-xs font-semibold font-mono flex items-center justify-between transition-colors border-none ${
                             selectedSuggestionIdx === idx
