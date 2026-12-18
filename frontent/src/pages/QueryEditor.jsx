@@ -12,6 +12,7 @@ import './ConnectionDashboard.css';
 import './QueryEditor.css';
 import EngineIcon from '../components/EngineIcon';
 import { cloudLabel } from '../utils/cloudProviders';
+import { createIndentKeyHandler, formatResultCell, formatSql } from '../utils/queryResults';
 
 const ENGINE_INFO = {
   mysql: { label: 'MySQL', color: '#0284c7', port: 3306 },
@@ -668,12 +669,7 @@ function QueryEditorContent({ user, location }) {
 
   const formatSQLQuery = () => {
     if (!query.trim()) return;
-    const formatted = query.trim()
-      .replace(/\s+/g, ' ')
-      .replace(/\b(SELECT|FROM|WHERE|JOIN|LEFT JOIN|RIGHT JOIN|INNER JOIN|ON|AND|OR|GROUP BY|ORDER BY|LIMIT|OFFSET|HAVING|VALUES|SET|UPDATE|DELETE FROM)\b/gi, '\n$1')
-      .replace(/\n\s*\n/g, '\n')
-      .trim();
-    setQuery(formatted);
+    setQuery(formatSql(query));
   };
 
   const runExplain = () => {
@@ -1031,6 +1027,7 @@ function QueryEditorContent({ user, location }) {
     if (e.key === 'Escape' && isExpanded) {
       setIsExpanded(false);
     }
+    if (createIndentKeyHandler(e, textareaRef.current, setQuery)) return;
   };
 
   return (
@@ -1516,10 +1513,11 @@ function QueryEditorContent({ user, location }) {
                   </div>
                 ))}
               </div>
-              <button type="button" onClick={addQueryTab} title="Open new query tab" aria-label="Open new query tab" className="cd-qe-icon-btn shrink-0">
+              <button type="button" onClick={addQueryTab} title="Open new query tab" aria-label="Open new query tab" className="cd-qe-icon-btn shrink-0 px-3">
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
                   <path d="M12 5v14M5 12h14" />
                 </svg>
+                <span className="text-xs font-semibold">New query</span>
               </button>
             </div>
 
@@ -1994,9 +1992,11 @@ function QueryEditorContent({ user, location }) {
                             {activeTarget.results.map((row, rIdx) => (
                               <tr key={rIdx}>
                                 {activeTarget.columns.map((col, cIdx) => (
-                                  <td key={cIdx} className="whitespace-nowrap font-mono">
+                                  <td key={cIdx} className="max-w-[360px] font-mono">
                                     {row[col] === null ? (
                                       <span className="aq-null">null</span>
+                                    ) : typeof row[col] === 'object' ? (
+                                      <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words" title={formatResultCell(row[col])}>{formatResultCell(row[col])}</pre>
                                     ) : (
                                       String(row[col])
                                     )}
@@ -2047,10 +2047,12 @@ function QueryEditorContent({ user, location }) {
                       {columns.map((col, j) => (
                         <td
                           key={j}
-                          className="px-4 py-3 text-gray-700 whitespace-nowrap font-mono"
+                          className="px-4 py-3 text-gray-700 max-w-[360px] font-mono"
                         >
                           {row[col] === null ? (
                             <span className="text-gray-300 italic">null</span>
+                          ) : typeof row[col] === 'object' ? (
+                            <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words" title={formatResultCell(row[col])}>{formatResultCell(row[col])}</pre>
                           ) : (
                             String(row[col])
                           )}

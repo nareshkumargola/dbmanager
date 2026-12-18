@@ -6,7 +6,7 @@ require('dotenv').config();
 // Backup folder banao agar nahi hai
 const backupDir = path.join(__dirname, '../backups');
 if (!fs.existsSync(backupDir)) {
-  fs.mkdirSync(backupDir);
+  fs.mkdirSync(backupDir, { mode: 0o700 });
 }
 
 const createBackup = async () => {

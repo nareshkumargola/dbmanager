@@ -112,6 +112,7 @@ const auditLogRoutes = require("./routes/auditLogRoutes");
 const savedQueryRoutes = require("./routes/savedQueryRoutes");
 const tabSessionRoutes = require("./routes/tabSession.routes");
 const agentRoutes = require("./routes/agentRoutes");
+const sftpRoutes = require("./routes/sftpRoutes");
 
 app.use("/api/auth", authRoutes);
 app.use("/api/connections", connectionRoutes);
@@ -125,6 +126,7 @@ app.use("/api/db", dbRoutes);
 app.use("/api/audit-logs", auditLogRoutes);
 app.use("/api/user-tabs", tabSessionRoutes);
 app.use("/api/agents", agentRoutes);
+app.use("/api/sftp", sftpRoutes);
 
 // Global error handler
 app.use((err, req, res, next) => {

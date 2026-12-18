@@ -13,6 +13,7 @@ import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
 import OverviewTrend from '../components/OverviewTrend';
 import EngineIcon from '../components/EngineIcon';
+import { createIndentKeyHandler, extractSimpleSelectTable, formatResultCell, formatSql } from '../utils/queryResults';
 
 const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'MongoDB', oracle: 'Oracle' };
 
@@ -114,6 +115,7 @@ export default function ConnectionDashboard() {
   const [tableData, setTableData] = useState([]);
   const [tableColumns, setTableColumns] = useState([]);
   const [tableLoading, setTableLoading] = useState(false);
+  const [ddlLoading, setDdlLoading] = useState(false);
   const [tablePage, setTablePage] = useState(1);
   const [tableRowsPerPage, setTableRowsPerPage] = useState(20);
 
@@ -528,32 +530,8 @@ export default function ConnectionDashboard() {
   };
 
   const formatSQLQuery = () => {
-    if (!query || !query.trim()) return;
-    const keywordsToFormat = [
-      'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'ON', 'AND', 'OR',
-      'GROUP BY', 'ORDER BY', 'LIMIT', 'OFFSET', 'HAVING', 'CREATE TABLE', 'DROP TABLE', 'ALTER TABLE',
-      'SET', 'VALUES', 'INTO', 'UPDATE', 'DELETE FROM'
-    ];
-    let formatted = query.trim();
-    keywordsToFormat.forEach(keyword => {
-      const regex = new RegExp(`\\b${keyword}\\b`, 'gi');
-      formatted = formatted.replace(regex, keyword);
-    });
-    formatted = formatted
-      .replace(/\bSELECT\b/g, '\nSELECT')
-      .replace(/\bFROM\b/g, '\nFROM')
-      .replace(/\bWHERE\b/g, '\nWHERE')
-      .replace(/\bJOIN\b/g, '\n  JOIN')
-      .replace(/\bAND\b/g, '\n  AND')
-      .replace(/\bOR\b/g, '\n  OR')
-      .replace(/\bGROUP BY\b/g, '\nGROUP BY')
-      .replace(/\bORDER BY\b/g, '\nORDER BY')
-      .replace(/\bVALUES\b/g, '\nVALUES')
-      .replace(/\bSET\b/g, '\nSET')
-      .replace(/\bUPDATE\b/g, '\nUPDATE')
-      .replace(/\bDELETE FROM\b/g, '\nDELETE FROM');
-    formatted = formatted.replace(/\n\s*\n/g, '\n').trim();
-    setQuery(formatted);
+    if (!query || !query.trim() || dbType === 'mongodb') return;
+    setQuery(formatSql(query));
   };
 
   const runExplain = () => {
@@ -626,13 +604,19 @@ export default function ConnectionDashboard() {
       .join('.');
   };
 
-  const getInsertCopyCommand = (row) => {
-    const tableFromQuery = query.match(/\bFROM\s+[`"']?([\w.]+)[`"']?/i)?.[1];
-    const tableName = selectedTable || tableFromQuery || 'your_table';
-
+  const getInsertTarget = () => {
     if (dbType === 'mongodb') {
-      return `db.${tableName.replace(/[^a-zA-Z0-9_$]/g, '')}.insertOne(${JSON.stringify(row, null, 2)});`;
+      return query.match(/^db\.(?:getCollection\(['"]([^'"]+)['"]\)|([a-zA-Z0-9_$-]+))\.find/i)?.slice(1).find(Boolean)
+        || selectedTable
+        || null;
     }
+    return extractSimpleSelectTable(query);
+  };
+
+  const getInsertCopyCommand = (row) => {
+    const tableName = getInsertTarget();
+    if (!tableName) return '';
+    if (dbType === 'mongodb') return `db.${tableName.replace(/[^a-zA-Z0-9_$]/g, '')}.insertOne(${JSON.stringify(row, null, 2)});`;
 
     const quote = dbType === 'mysql' ? '`' : '"';
     const columns = queryColumns.map(column => quoteInsertIdentifier(column, quote)).join(', ');
@@ -640,6 +624,22 @@ export default function ConnectionDashboard() {
     return `INSERT INTO ${quoteInsertIdentifier(tableName, quote)} (${columns})\nVALUES (${values});`;
   };
 
+  const getBulkInsertCommand = () => {
+    const tableName = getInsertTarget();
+    if (!tableName || queryResults.length === 0 || queryColumns.length === 0) return '';
+    if (dbType === 'mongodb') {
+      return `db.${tableName.replace(/[^a-zA-Z0-9_$]/g, '')}.insertMany(${JSON.stringify(queryResults, null, 2)});`;
+    }
+
+    const quote = dbType === 'mysql' ? '`' : '"';
+    const table = quoteInsertIdentifier(tableName, quote);
+    const columns = queryColumns.map(column => quoteInsertIdentifier(column, quote)).join(', ');
+    const values = queryResults.map(row => `(${queryColumns.map(column => formatInsertValue(row[column])).join(', ')})`);
+    if (dbType === 'oracle') {
+      return `INSERT ALL\n${values.map(row => `  INTO ${table} (${columns}) VALUES ${row}`).join('\n')}\nSELECT 1 FROM DUAL;`;
+    }
+    return `INSERT INTO ${table} (${columns})\nVALUES\n  ${values.join(',\n  ')};`;
+  };
   const handleCommentToggle = (textarea) => {
     if (!textarea) return;
     const start = textarea.selectionStart;
@@ -829,6 +829,7 @@ export default function ConnectionDashboard() {
         setShowSuggestions(false);
       }
     }
+    if (createIndentKeyHandler(e, textareaRefToUse.current, setQuery)) return;
   };
 
   // Query History
@@ -1216,6 +1217,19 @@ export default function ConnectionDashboard() {
       setTableLoading(false);
     }
   }, [id, activeDb]);
+
+  const fetchTableDDL = async (tableName) => {
+    setDdlLoading(true);
+    try {
+      const params = activeDb ? `?database=${encodeURIComponent(activeDb)}` : '';
+      const response = await API.get(`/connections/${id}/table/${encodeURIComponent(tableName)}/ddl${params}`);
+      setDefinitionModal({ open: true, title: `Table DDL: ${tableName}`, type: 'table', code: response.data.ddl });
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Could not fetch table DDL.', 'error');
+    } finally {
+      setDdlLoading(false);
+    }
+  };
 
   useEffect(() => {
     const requestedTable = new URLSearchParams(location.search).get('table');
@@ -1833,7 +1847,7 @@ export default function ConnectionDashboard() {
         setQueryResults(data);
         if (data.length > 0) {
           setQueryColumns(Object.keys(data[0]));
-          setQueryMsg(`${data.length} rows returned — ${res.data.executionTime}ms${selectionSuffix}`);
+          setQueryMsg(`${data.length} rows returned${res.data.truncated ? ' (first 100 rows shown; narrow the query with WHERE or LIMIT)' : ''} — ${res.data.executionTime}ms${selectionSuffix}`);
         } else {
           setQueryColumns([]);
           setQueryMsg(`0 rows returned (No data in table) — ${res.data.executionTime}ms${selectionSuffix}`);
@@ -2471,6 +2485,17 @@ export default function ConnectionDashboard() {
 
                             {/* Export Actions */}
                             <div className="flex items-center gap-1.5 border-l border-gray-200 pl-3">
+                              <button
+                                type="button"
+                                disabled={!getInsertTarget() || queryResults.length === 0}
+                                onClick={() => openInNewQueryTab(getBulkInsertCommand(), `INSERT ${getInsertTarget() || ''}`)}
+                                title={getInsertTarget()
+                                  ? `Generate INSERT statements for all ${queryResults.length} loaded result rows`
+                                  : 'INSERT generation needs a single source table'}
+                                className="px-2.5 py-1 bg-teal-50 border border-teal-200 hover:bg-teal-100 disabled:opacity-40 disabled:cursor-not-allowed text-teal-800 text-[10px] font-bold rounded-lg transition whitespace-nowrap"
+                              >
+                                Generate INSERTs ({queryResults.length})
+                              </button>
                               <span className="text-[10px] text-gray-400 font-medium mr-1">Export:</span>
                               <button
                                 type="button"
@@ -2525,9 +2550,11 @@ export default function ConnectionDashboard() {
                               {paginatedQueryResults.map((row, i) => (
                                 <tr key={i} className="hover:bg-gray-50/80 transition-colors">
                                   {queryColumns.map((col, j) => (
-                                    <td key={j} className="px-4 py-3 text-gray-700 whitespace-nowrap">
+                                    <td key={j} className="px-4 py-3 text-gray-700 max-w-[360px]">
                                       {row[col] === null ? (
                                         <span className="text-gray-300 italic font-sans text-[11px]">null</span>
+                                      ) : typeof row[col] === 'object' ? (
+                                        <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words" title={formatResultCell(row[col])}>{formatResultCell(row[col])}</pre>
                                       ) : String(row[col])}
                                     </td>
                                   ))}
@@ -2535,7 +2562,8 @@ export default function ConnectionDashboard() {
                                     <button
                                       type="button"
                                       onClick={() => openInNewQueryTab(getInsertCopyCommand(row), 'Insert Copy Command')}
-                                      title="Insert a generated row insert command into a new query tab"
+                                      disabled={!getInsertTarget()}
+                                      title={getInsertTarget() ? 'Generate an INSERT for this result row' : 'Row INSERT needs a single source table'}
                                       className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap"
                                     >
                                       Insert Copy Command
@@ -4484,6 +4512,15 @@ export default function ConnectionDashboard() {
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => fetchTableDDL(selectedTable)}
+                              disabled={ddlLoading || dbType === 'mongodb'}
+                              className="cd-btn-outline disabled:opacity-50"
+                              title={dbType === 'mongodb' ? 'MongoDB collections do not have SQL DDL' : 'Fetch CREATE TABLE definition'}
+                            >
+                              {ddlLoading ? 'Loading DDL...' : 'View DDL'}
+                            </button>
                             <button type="button" onClick={() => fetchTableData(selectedTable)} className="cd-btn-outline" title="Reload rows from the database">
                               <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5" /></svg>
                               Refresh
@@ -5171,11 +5208,12 @@ export default function ConnectionDashboard() {
                           onClick={addQueryTab}
                           title="Open new query tab"
                           aria-label="Open new query tab"
-                          className="cd-qe-icon-btn shrink-0"
+                          className="cd-qe-icon-btn shrink-0 px-3"
                         >
                           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
                             <path d="M12 5v14M5 12h14" />
                           </svg>
+                          <span className="text-xs font-semibold">New query</span>
                         </button>
                       </div>
 

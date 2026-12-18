@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
 import API from '../api/axios';
 import Navbar from '../components/Navbar';
+import { useAuth } from '../context/AuthContext';
 
 export default function Backup() {
+  const { user } = useAuth();
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [backupLoading, setBackupLoading] = useState(false);
@@ -12,13 +14,14 @@ export default function Backup() {
   const [selectedFile, setSelectedFile] = useState(null);
 
   useEffect(() => {
+    if (user?.role !== 'admin') return undefined;
     let active = true;
     API.get('/backup/info')
       .then(res => { if (active) setInfo(res.data.info); })
       .catch(() => { if (active) setError('Failed to load backup information'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [user?.role]);
 
   const takeBackup = async () => {
     setBackupLoading(true);
@@ -87,6 +90,18 @@ export default function Backup() {
       setRestoreLoading(false);
     }
   };
+
+  if (user && user.role !== 'admin') {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+        <div className="max-w-md rounded-2xl border border-gray-200 bg-white p-8 text-center shadow-lg">
+          <p className="mb-4 text-4xl">🚫</p>
+          <h2 className="mb-2 text-lg font-bold text-gray-900">Admin access required</h2>
+          <p className="text-sm text-gray-500">The application database backup and restore tools are restricted to admins.</p>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

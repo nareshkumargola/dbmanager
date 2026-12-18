@@ -18,6 +18,7 @@ router.delete('/:id', protect, checkPermission('connections'), connectionControl
 
 // Database operations
 router.get('/:id/objects', protect, checkPermission('query'), connectionController.getDatabaseObjects);
+router.get('/:id/table/:tableName/ddl', protect, checkPermission('query'), connectionController.getTableDDL);
 router.get('/:id/table/:tableName', protect, checkPermission('query'), connectionController.getTableData);
 router.post('/:id/query', protect, checkPermission('query'), connectionController.runQuery);
 router.get('/:id/stats', protect, checkPermission('query'), connectionController.getDatabaseStats);

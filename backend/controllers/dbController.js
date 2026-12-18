@@ -7,6 +7,7 @@ const { saveSlowQuery } = require('./slowQueryController');
 const { getConnection } = require('../connections/connectionManager');
 const pgCatalog = require('../utils/pgCatalog');
 const { runPgEditorQueryDetailed } = require('../utils/pgEditorQuery');
+const { addDefaultRowLimit: addMysqlDefaultRowLimit, limitEditorResults } = require('../utils/mysqlEditorQuery');
 require('dotenv').config();
 
 const checkAccess = (connection, user) => {
@@ -66,7 +67,7 @@ const sanitizeQuery = (sql) => {
     }
   });
   
-  cleaned = cleaned.replace(/;+/g, ';');
+  cleaned = cleaned.replace(/;+\s*$/, ';');
   return cleaned.trim();
 };
 
@@ -94,6 +95,7 @@ exports.runMysqlQuery = async (req, res) => {
     const startTime = Date.now();
 
     let results;
+    let truncated = false;
     let connectionDoc = null;
 
     if (connectionId) {
@@ -124,23 +126,31 @@ exports.runMysqlQuery = async (req, res) => {
 
       const useDb = database || connectionDoc.database;
       const { conn } = await getConnection(connectionDoc);
+      const preparedQuery = addMysqlDefaultRowLimit(query);
       
       if (useDb) {
         const mysqlConn = await conn.getConnection();
         try {
           await mysqlConn.query(`USE \`${useDb}\``);
-          const [resRows] = await mysqlConn.query(query);
-          results = resRows;
+          const [resRows] = await mysqlConn.query(preparedQuery.query);
+          const bounded = limitEditorResults(resRows, preparedQuery.limited);
+          results = bounded.results;
+          truncated = bounded.truncated;
         } finally {
           mysqlConn.release();
         }
       } else {
-        const [resRows] = await conn.query(query);
-        results = resRows;
+        const [resRows] = await conn.query(preparedQuery.query);
+        const bounded = limitEditorResults(resRows, preparedQuery.limited);
+        results = bounded.results;
+        truncated = bounded.truncated;
       }
     } else {
-      const [resRows] = await mysqlPool.query(query);
-      results = resRows;
+      const preparedQuery = addMysqlDefaultRowLimit(query);
+      const [resRows] = await mysqlPool.query(preparedQuery.query);
+      const bounded = limitEditorResults(resRows, preparedQuery.limited);
+      results = bounded.results;
+      truncated = bounded.truncated;
     }
 
     const executionTime = Date.now() - startTime;
@@ -202,7 +212,7 @@ exports.runMysqlQuery = async (req, res) => {
     // Slow query check karo — 100ms se zyada?
     await saveSlowQuery(connectionId, req.user.id, query, executionTime, rowsAffected, req.app.get('io'));
 
-    res.status(200).json({ success: true, results });
+    res.status(200).json({ success: true, results, truncated });
   } catch (err) {
     // Error history save karo
     try {
