@@ -15,6 +15,12 @@ const mongoCatalog = require('../utils/mongoCatalog');
 const oracleCatalog = require('../utils/oracleCatalog');
 const { getStatsTrends, recordStatsSnapshot } = require('../utils/databaseStatsHistory');
 const { addDefaultRowLimit: addMysqlDefaultRowLimit, limitEditorResults } = require('../utils/mysqlEditorQuery');
+const {
+  buildTablePage,
+  parseTablePagination,
+  quoteMySqlIdentifier,
+  quoteQualifiedSqlIdentifier,
+} = require('../utils/tablePagination');
 
 const getObjectCounts = async (conn, type, database) => {
   const counts = { totalTables: 0, views: 0, procedures: 0, functions: 0, triggers: 0, indexes: 0, constraints: 0 };
@@ -890,6 +896,7 @@ exports.getDatabaseObjects = async (req, res) => {
 exports.getTableData = async (req, res) => {
   try {
     const { id, tableName } = req.params;
+    const { limit, offset } = parseTablePagination(req.query);
     const connection = await Connection.findById(id);
 
     if (!connection) {
@@ -902,7 +909,7 @@ exports.getTableData = async (req, res) => {
 
     const database = req.query.database || connection.database;
     const { conn, type } = await getConnection(connection, database);
-    let rows = [], columns = [];
+    let rows = [], columns = [], pagination;
 
     if (type === 'mysql') {
       if (!database) {
@@ -910,44 +917,65 @@ exports.getTableData = async (req, res) => {
       }
 
       const [tableRows] = await conn.execute(
-        `SELECT * FROM \`${database}\`.\`${tableName}\` LIMIT 100`
+        `SELECT * FROM ${quoteMySqlIdentifier(database)}.${quoteMySqlIdentifier(tableName)} LIMIT ${limit + 1} OFFSET ${offset}`
       );
       const [cols] = await conn.execute(
-        `SHOW COLUMNS FROM \`${database}\`.\`${tableName}\``
+        `SHOW COLUMNS FROM ${quoteMySqlIdentifier(database)}.${quoteMySqlIdentifier(tableName)}`
       );
-      rows = tableRows;
+      const page = buildTablePage(tableRows, limit, offset);
+      rows = page.rows;
+      pagination = page.pagination;
       columns = cols;
     }
 
     else if (type === 'postgresql') {
-      const formattedTable = tableName.includes('.') 
-        ? tableName.split('.').map(part => `"${part.replace(/"/g, '')}"`).join('.') 
-        : `"${tableName.replace(/"/g, '')}"`;
+      const formattedTable = quoteQualifiedSqlIdentifier(tableName);
 
       const result = await conn.query(
-        `SELECT * FROM ${formattedTable} LIMIT 100`
+        `SELECT * FROM ${formattedTable} LIMIT $1 OFFSET $2`,
+        [limit + 1, offset]
       );
-      rows = result.rows;
+      const page = buildTablePage(result.rows, limit, offset);
+      rows = page.rows;
+      pagination = page.pagination;
       columns = result.fields.map(f => ({ Field: f.name, Type: f.dataTypeID }));
     }
 
     else if (type === 'mongodb') {
       const db = conn.db(database || connection.database || 'test');
-      rows = await db.collection(tableName).find({}).limit(100).toArray();
+      const tableRows = await db.collection(tableName).find({}).sort({ _id: 1 }).skip(offset).limit(limit + 1).toArray();
+      const page = buildTablePage(tableRows, limit, offset);
+      rows = page.rows;
+      pagination = page.pagination;
     }
 
     else if (type === 'oracle') {
-      // ROWNUM works on 11g as well; quotes in the name are doubled so it stays one identifier
+      const formattedTable = quoteQualifiedSqlIdentifier(tableName);
+      const endRow = offset + limit + 1;
       const r = await conn.execute(
-        `SELECT * FROM "${String(tableName).replace(/"/g, '""')}" WHERE ROWNUM <= 100`
+        `SELECT * FROM (
+          SELECT page_source.*, ROWNUM AS "__DBM_PAGE_ROWNUM"
+          FROM (SELECT * FROM ${formattedTable}) page_source
+          WHERE ROWNUM <= :endRow
+        )
+        WHERE "__DBM_PAGE_ROWNUM" > :offset`,
+        { endRow, offset }
       );
-      rows = r.rows;
-      columns = r.metaData ? r.metaData.map(col => ({ Field: col.name, Type: 'OracleType' })) : [];
+      const rowNumberColumn = '__DBM_PAGE_ROWNUM';
+      const page = buildTablePage(r.rows || [], limit, offset);
+      rows = page.rows.map(({ [rowNumberColumn]: _rowNumber, ...row }) => row);
+      columns = r.metaData
+        ? r.metaData
+          .filter(col => col.name !== rowNumberColumn)
+          .map(col => ({ Field: col.name, Type: 'OracleType' }))
+        : [];
+      res.status(200).json({ success: true, type, rows, columns, pagination: page.pagination });
+      return;
     }
 
-    res.status(200).json({ success: true, type, rows, columns });
+    res.status(200).json({ success: true, type, rows, columns, pagination });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 

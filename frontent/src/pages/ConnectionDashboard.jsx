@@ -115,6 +115,9 @@ export default function ConnectionDashboard() {
   const [tableData, setTableData] = useState([]);
   const [tableColumns, setTableColumns] = useState([]);
   const [tableLoading, setTableLoading] = useState(false);
+  const [tableMoreLoading, setTableMoreLoading] = useState(false);
+  const [tableHasMore, setTableHasMore] = useState(false);
+  const [tableFetchSize, setTableFetchSize] = useState(250);
   const [ddlLoading, setDdlLoading] = useState(false);
   const [tablePage, setTablePage] = useState(1);
   const [tableRowsPerPage, setTableRowsPerPage] = useState(20);
@@ -1200,23 +1203,44 @@ export default function ConnectionDashboard() {
     }
   };
 
-  const fetchTableData = useCallback(async (tableName) => {
-    setTableLoading(true);
+  const fetchTableData = useCallback(async (tableName, { offset = 0, append = false, limit = 250 } = {}) => {
+    if (append) {
+      setTableMoreLoading(true);
+    } else {
+      setTableLoading(true);
+      setTableHasMore(false);
+      setTableData([]);
+      setTableColumns([]);
+      setTablePage(1);
+    }
     setSelectedTable(tableName);
-    setTablePage(1);
     setActiveTab('table');
     try {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      if (activeDb) params.set('database', activeDb);
       const res = await API.get(
-        `/connections/${id}/table/${encodeURIComponent(tableName)}${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`
+        `/connections/${id}/table/${encodeURIComponent(tableName)}?${params.toString()}`
       );
-      setTableData(res.data.rows);
-      setTableColumns(res.data.columns);
-    } catch {
-      setError('Failed to load table data');
+      const fetchedRows = res.data.rows || [];
+      setTableData((current) => append ? [...current, ...fetchedRows] : fetchedRows);
+      setTableColumns(res.data.columns || []);
+      setTableHasMore(Boolean(res.data.pagination?.hasMore));
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to load table data');
     } finally {
-      setTableLoading(false);
+      if (append) setTableMoreLoading(false);
+      else setTableLoading(false);
     }
   }, [id, activeDb]);
+
+  const loadMoreTableData = () => {
+    if (!selectedTable || tableLoading || tableMoreLoading || !tableHasMore) return;
+    fetchTableData(selectedTable, {
+      offset: tableData.length,
+      append: true,
+      limit: tableFetchSize,
+    });
+  };
 
   const fetchTableDDL = async (tableName) => {
     setDdlLoading(true);
@@ -1767,12 +1791,13 @@ export default function ConnectionDashboard() {
       setTableDetailsHasMore(false);
       loadTableDetails();
       if (selectedTable) {
-        API.get(`/connections/${id}/table/${selectedTable}?database=${encodeURIComponent(activeDb)}`)
+        API.get(`/connections/${id}/table/${encodeURIComponent(selectedTable)}?database=${encodeURIComponent(activeDb)}&limit=250&offset=0`)
           .then(res => {
             if (res.data?.rows) setTableData(res.data.rows);
             if (res.data?.columns) setTableColumns(res.data.columns);
+            setTableHasMore(Boolean(res.data?.pagination?.hasMore));
           })
-          .catch(() => { });
+          .catch(err => setError(err.response?.data?.message || 'Failed to refresh table data'));
       }
     } catch (err) {
       console.error('Failed to refresh database objects:', err);
@@ -4512,6 +4537,17 @@ export default function ConnectionDashboard() {
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
+                            {tableHasMore && (
+                              <button
+                                type="button"
+                                onClick={loadMoreTableData}
+                                disabled={tableLoading || tableMoreLoading}
+                                className="cd-btn-outline"
+                                title={`Fetch the next ${tableFetchSize.toLocaleString()} rows from the database`}
+                              >
+                                {tableMoreLoading ? 'Loading...' : `Load more (${tableFetchSize.toLocaleString()})`}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => fetchTableDDL(selectedTable)}
@@ -4667,6 +4703,16 @@ export default function ConnectionDashboard() {
                                 className="h-9 px-2 border bg-white text-[12.5px] font-semibold text-slate-700"
                               >
                                 {[10, 20, 30, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
+                              </select>
+                            </label>
+                            <label className="cd-select-label">
+                              Load batch
+                              <select
+                                value={tableFetchSize}
+                                onChange={(e) => setTableFetchSize(Number(e.target.value))}
+                                className="h-9 px-2 border bg-white text-[12.5px] font-semibold text-slate-700"
+                              >
+                                {[250, 500, 1000].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
                               </select>
                             </label>
                           </div>
@@ -5129,14 +5175,32 @@ export default function ConnectionDashboard() {
                             )}
 
                             {/* Pagination Footer */}
-                            {viewerRows.length > 0 && (
+                            {(viewerRows.length > 0 || tableHasMore) && (
                               <div className="cd-table-footer">
-                                <span>
-                                  Showing <b>{((viewerPage - 1) * tableRowsPerPage + 1).toLocaleString()}</b>–<b>{Math.min(viewerPage * tableRowsPerPage, viewerRows.length).toLocaleString()}</b> of <b>{viewerRows.length.toLocaleString()}</b> rows
-                                  {viewerFilter && <span className="text-slate-400"> (filtered from {tableData.length.toLocaleString()})</span>}
-                                  <span className="hidden md:inline text-slate-400"> · Click a cell to copy it</span>
+                                <span className="flex-1">
+                                  {viewerRows.length > 0 ? (
+                                    <>
+                                      Showing <b>{((viewerPage - 1) * tableRowsPerPage + 1).toLocaleString()}</b>–<b>{Math.min(viewerPage * tableRowsPerPage, viewerRows.length).toLocaleString()}</b> of <b>{viewerRows.length.toLocaleString()}</b> rows
+                                      {viewerFilter && <span className="text-slate-400"> (filtered from {tableData.length.toLocaleString()})</span>}
+                                      <span className="hidden md:inline text-slate-400"> · Click a cell to copy it</span>
+                                    </>
+                                  ) : 'More rows are available from the database'}
                                 </span>
-                                {renderPager(viewerPage, viewerTotalPages, (p) => setTablePage(Math.min(Math.max(p, 1), viewerTotalPages)))}
+                                {tableHasMore && (
+                                  <div className="flex-1 flex justify-center">
+                                    <button
+                                      type="button"
+                                      onClick={loadMoreTableData}
+                                      disabled={tableLoading || tableMoreLoading}
+                                      className="cd-btn-outline !h-8 !px-3"
+                                    >
+                                      {tableMoreLoading ? 'Loading...' : `Load more (${tableFetchSize.toLocaleString()})`}
+                                    </button>
+                                  </div>
+                                )}
+                                <div className="flex-1 flex justify-end">
+                                  {viewerRows.length > 0 && renderPager(viewerPage, viewerTotalPages, (p) => setTablePage(Math.min(Math.max(p, 1), viewerTotalPages)))}
+                                </div>
                               </div>
                             )}
                           </div>

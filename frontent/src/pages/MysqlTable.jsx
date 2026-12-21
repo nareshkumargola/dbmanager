@@ -8,22 +8,51 @@ export default function MysqlTable() {
   const navigate = useNavigate();
   const [rows, setRows] = useState([]);
   const [columns, setColumns] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedTableName, setLoadedTableName] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [fetchSize, setFetchSize] = useState(250);
   const [error, setError] = useState('');
+  const loading = loadedTableName !== tableName;
 
   useEffect(() => {
     let active = true;
-    API.get(`/db/mysql/table/${tableName}`)
+    API.get(`/db/mysql/table/${encodeURIComponent(tableName)}?limit=250&offset=0`)
       .then(res => {
         if (active) {
           setRows(res.data.rows);
           setColumns(res.data.columns);
+          setHasMore(Boolean(res.data.pagination?.hasMore));
+          setError('');
         }
       })
-      .catch(err => { if (active) setError(err.response?.data?.message || 'Failed to fetch data'); })
-      .finally(() => { if (active) setLoading(false); });
+      .catch(err => {
+        if (active) {
+          setRows([]);
+          setColumns([]);
+          setHasMore(false);
+          setError(err.response?.data?.message || 'Failed to fetch data');
+        }
+      })
+      .finally(() => { if (active) setLoadedTableName(tableName); });
     return () => { active = false; };
   }, [tableName]);
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await API.get(
+        `/db/mysql/table/${encodeURIComponent(tableName)}?limit=${fetchSize}&offset=${rows.length}`
+      );
+      setRows(current => [...current, ...res.data.rows]);
+      setHasMore(Boolean(res.data.pagination?.hasMore));
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to fetch more rows');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -42,7 +71,7 @@ export default function MysqlTable() {
       <div className="max-w-6xl mx-auto px-6 py-8">
 
         {/* Header */}
-        <div className="mb-6 flex items-center justify-between">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-2xl font-semibold text-gray-900">
               {tableName}
@@ -51,12 +80,36 @@ export default function MysqlTable() {
               {rows.length} rows — {columns.length} columns
             </p>
           </div>
-          <button
-            onClick={() => navigate('/query')}
-            className="px-4 py-2 bg-gray-900 text-white text-sm rounded-lg hover:bg-gray-700"
-          >
-            Query Editor
-          </button>
+          <div className="flex items-center gap-2">
+            {hasMore && (
+              <>
+                <label className="text-sm text-gray-600">
+                  Load batch
+                  <select
+                    value={fetchSize}
+                    onChange={event => setFetchSize(Number(event.target.value))}
+                    className="ml-2 rounded-lg border border-gray-300 bg-white px-2 py-2"
+                  >
+                    {[250, 500, 1000].map(size => <option key={size} value={size}>{size.toLocaleString()}</option>)}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                  className="px-4 py-2 border border-gray-300 text-gray-700 text-sm rounded-lg hover:bg-gray-100 disabled:opacity-50"
+                >
+                  {loadingMore ? 'Loading...' : `Load more (${fetchSize.toLocaleString()})`}
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => navigate('/query')}
+              className="px-4 py-2 bg-gray-900 text-white text-sm rounded-lg hover:bg-gray-700"
+            >
+              Query Editor
+            </button>
+          </div>
         </div>
 
         {/* Error */}
@@ -124,7 +177,7 @@ export default function MysqlTable() {
             {/* Table Footer */}
             <div className="px-4 py-3 border-t border-gray-100 bg-gray-50">
               <p className="text-xs text-gray-400">
-                Showing {rows.length} rows — Max 100 rows
+                {rows.length.toLocaleString()} rows loaded
               </p>
             </div>
           </div>

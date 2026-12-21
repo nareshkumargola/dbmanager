@@ -8,6 +8,12 @@ const { getConnection } = require('../connections/connectionManager');
 const pgCatalog = require('../utils/pgCatalog');
 const { runPgEditorQueryDetailed } = require('../utils/pgEditorQuery');
 const { addDefaultRowLimit: addMysqlDefaultRowLimit, limitEditorResults } = require('../utils/mysqlEditorQuery');
+const {
+  buildTablePage,
+  parseTablePagination,
+  quoteMySqlIdentifier,
+  quoteSqlIdentifier,
+} = require('../utils/tablePagination');
 require('dotenv').config();
 
 const checkAccess = (connection, user) => {
@@ -29,20 +35,22 @@ exports.getMysqlTables = async (req, res) => {
 exports.getMysqlTableData = async (req, res) => {
   try {
     const { tableName } = req.params;
+    const { limit, offset } = parseTablePagination(req.query);
     const [tables] = await mysqlPool.execute('SHOW TABLES');
     const tableNames = tables.map(t => Object.values(t)[0]);
     if (!tableNames.includes(tableName)) {
       return res.status(400).json({ message: 'Table not found!' });
     }
     const [rows] = await mysqlPool.execute(
-      `SELECT * FROM \`${tableName}\` LIMIT 100`
+      `SELECT * FROM ${quoteMySqlIdentifier(tableName)} LIMIT ${limit + 1} OFFSET ${offset}`
     );
     const [columns] = await mysqlPool.execute(
-      `SHOW COLUMNS FROM \`${tableName}\``
+      `SHOW COLUMNS FROM ${quoteMySqlIdentifier(tableName)}`
     );
-    res.status(200).json({ success: true, rows, columns });
+    const page = buildTablePage(rows, limit, offset);
+    res.status(200).json({ success: true, ...page, columns });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
@@ -271,12 +279,14 @@ exports.getMongoCollections = async (req, res) => {
 exports.getMongoCollectionData = async (req, res) => {
   try {
     const { collectionName } = req.params;
-    const data = await mongoose.connection.db
+    const { limit, offset } = parseTablePagination(req.query);
+    const documents = await mongoose.connection.db
       .collection(collectionName)
-      .find({}).limit(100).toArray();
-    res.status(200).json({ success: true, data });
+      .find({}).sort({ _id: 1 }).skip(offset).limit(limit + 1).toArray();
+    const page = buildTablePage(documents, limit, offset);
+    res.status(200).json({ success: true, data: page.rows, pagination: page.pagination });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
@@ -332,6 +342,7 @@ exports.getPostgresTables = async (req, res) => {
 exports.getPostgresTableData = async (req, res) => {
   try {
     const { tableName } = req.params;
+    const { limit, offset } = parseTablePagination(req.query);
     const connectionId = req.query.connectionId;
     if (!connectionId) {
       return res.status(400).json({ message: 'Please specify connectionId!' });
@@ -354,17 +365,23 @@ exports.getPostgresTableData = async (req, res) => {
       FROM information_schema.columns
       WHERE table_name = $1 AND table_schema = 'public'
     `, [tableName]);
+    if (columnsResult.rows.length === 0) {
+      return res.status(404).json({ message: 'Table not found!' });
+    }
     
-    // Fetch data
-    const rowsResult = await conn.query(`SELECT * FROM "${tableName}" LIMIT 100`);
+    const rowsResult = await conn.query(
+      `SELECT * FROM ${quoteSqlIdentifier(tableName)} LIMIT $1 OFFSET $2`,
+      [limit + 1, offset]
+    );
+    const page = buildTablePage(rowsResult.rows, limit, offset);
     
     res.status(200).json({
       success: true,
-      rows: rowsResult.rows,
+      ...page,
       columns: columnsResult.rows
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
