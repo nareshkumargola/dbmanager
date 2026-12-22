@@ -4,7 +4,7 @@ export const AUDIT_CATEGORIES = [
   { id: 'data', label: 'Data & Schema', actions: ['INSERT_DATA', 'UPDATE_DATA', 'DELETE_DATA', 'CREATE_TABLE', 'ALTER_TABLE', 'DROP_TABLE', 'CREATE_DATABASE', 'ALTER_DATABASE', 'DROP_DATABASE'] },
   { id: 'backups', label: 'Backups', actions: ['EXPORT_BACKUP', 'RESTORE_BACKUP'] },
   { id: 'users', label: 'Users & Access', actions: ['CREATE_USER', 'UPDATE_USER', 'DELETE_USER', 'UPDATE_USER_PERMISSIONS', 'CREATE_DB_USER', 'UPDATE_DB_USER', 'DELETE_DB_USER', 'PROFILE_UPDATE', 'PASSWORD_CHANGE', 'MFA_ENABLE', 'MFA_DISABLE', 'MFA_RESET', 'MFA_BACKUP_CODES'] },
-  { id: 'connections', label: 'Connections', actions: ['CREATE_CONNECTION', 'UPDATE_CONNECTION', 'DELETE_CONNECTION', 'TEST_CONNECTION'] },
+  { id: 'connections', label: 'Connections', actions: ['CREATE_CONNECTION', 'UPDATE_CONNECTION', 'DELETE_CONNECTION', 'TEST_CONNECTION', 'AGENT_INVITE', 'AGENT_JOINED', 'AGENT_REVOKED', 'AGENT_DELETED'] },
   { id: 'signins', label: 'Sign-ins', actions: ['LOGIN', 'LOGOUT', 'MFA_FAILED', 'MFA_BACKUP_USED'] },
 ];
 

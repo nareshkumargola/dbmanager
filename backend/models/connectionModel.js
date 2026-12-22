@@ -48,6 +48,9 @@ const connectionSchema = new mongoose.Schema({
   cloudService: { type: String, trim: true, maxlength: 60, default: null },
   caCertificate: { type: String, trim: true, default: null },
 
+  // Reached through a DMS Agent on the client's network (MySQL / PostgreSQL); null = directly
+  agent: { type: mongoose.Schema.Types.ObjectId, ref: 'Agent', default: null },
+
   isActive: { type: Boolean, default: true },
   
   // Alerts settings

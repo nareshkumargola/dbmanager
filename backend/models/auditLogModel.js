@@ -48,7 +48,11 @@ const auditLogSchema = new mongoose.Schema({
       'MFA_RESET',
       'MFA_FAILED',
       'MFA_BACKUP_USED',
-      'MFA_BACKUP_CODES'
+      'MFA_BACKUP_CODES',
+      'AGENT_INVITE',
+      'AGENT_JOINED',
+      'AGENT_REVOKED',
+      'AGENT_DELETED'
     ],
     required: true,
   },

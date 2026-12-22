@@ -134,6 +134,21 @@ exports.getConnections = async (req, res) => {
   }
 };
 
+// The agent a connection goes through: undefined = not sent (keep), null = directly
+const pickAgent = async (agentId, type, cloudProvider) => {
+  if (agentId === undefined) return { value: undefined };
+  if (!agentId) return { value: null };
+  if (!mongoose.isValidObjectId(agentId)) return { error: 'Unknown agent.' };
+  if (!['mysql', 'postgresql'].includes(type)) return { error: 'Agents can reach MySQL and PostgreSQL databases for now.' };
+  if (cloudProvider) return { error: 'Cloud databases are reached directly, not through an agent.' };
+  const Agent = require('../models/agentModel');
+  const agent = await Agent.findOne({ _id: agentId, revokedAt: null, joinedAt: { $ne: null } }).select('_id name');
+  if (!agent) return { error: 'That agent is not installed yet, or it was removed.' };
+  return { value: agent._id, name: agent.name };
+};
+const sameAgent = (a, b) => String(a || '') === String(b || '');
+const AGENT_CHANGED_MESSAGE = 'Please enter the password again when changing the agent.';
+
 // ─── NAYA CONNECTION BANAO ────────────────────────
 exports.createConnection = async (req, res) => {
   try {
@@ -149,11 +164,14 @@ exports.createConnection = async (req, res) => {
     }
 
     const cloudCa = cloudProvider ? caCertificate : undefined;
+    const picked = await pickAgent(req.body.agent, type, cloudProvider);
+    if (picked.error) return res.status(400).json({ message: picked.error });
 
     // Pehle test karo
     const testResult = await testConnection({
       type, host, port, username,
-      password, database, connectionString, ssl, cloudProvider, caCertificate: cloudCa
+      password, database, connectionString, ssl, cloudProvider, caCertificate: cloudCa,
+      agent: picked.value || null,
     });
 
     if (!testResult.success) {
@@ -175,6 +193,7 @@ exports.createConnection = async (req, res) => {
       cloudProvider: cloudProvider || null,
       caCertificate: cloudCa || null,
       cloudService: cloudProvider && typeof cloudService === 'string' ? cloudService.trim().slice(0, 60) : null,
+      agent: picked.value || null,
     });
 
     // Log to Audit Trail
@@ -182,7 +201,7 @@ exports.createConnection = async (req, res) => {
       connection._id,
       req.user.id,
       'CREATE_CONNECTION',
-      `[${type.toUpperCase()}] Added new database connection: "${name}" (${host || 'localhost'}:${port || (type === 'mysql' ? 3306 : 5432)})${cloudProvider ? ` on ${cloudProvider}` : ''}`
+      `[${type.toUpperCase()}] Added new database connection: "${name}" (${host || 'localhost'}:${port || (type === 'mysql' ? 3306 : 5432)})${cloudProvider ? ` on ${cloudProvider}` : ''}${picked.name ? ` through agent "${picked.name}"` : ''}`
     );
 
     res.status(201).json({
@@ -224,6 +243,13 @@ exports.updateConnection = async (req, res) => {
     if (!password && connection.password && connType !== 'mongodb' && hostChanged(host, connection.host)) {
       return res.status(400).json({ message: HOST_CHANGED_MESSAGE });
     }
+    const picked = await pickAgent(req.body.agent, connType, connection.cloudProvider);
+    if (picked.error) return res.status(400).json({ message: picked.error });
+    const connAgent = picked.value !== undefined ? picked.value : connection.agent;
+    // A different agent means a different network: the saved password must not go there
+    if (!password && connection.password && !sameAgent(connAgent, connection.agent)) {
+      return res.status(400).json({ message: AGENT_CHANGED_MESSAGE });
+    }
     const connHost = host !== undefined ? host : connection.host;
     const connPort = port !== undefined ? port : connection.port;
     const connUsername = username !== undefined ? username : connection.username;
@@ -248,7 +274,8 @@ exports.updateConnection = async (req, res) => {
       connectionString: connString,
       ssl: connSsl,
       cloudProvider: connection.cloudProvider,
-      caCertificate: connCa
+      caCertificate: connCa,
+      agent: connAgent || null,
     });
 
     if (!testResult.success) {
@@ -270,6 +297,7 @@ exports.updateConnection = async (req, res) => {
     if (connectionString !== undefined) connection.connectionString = connString;
     if (ssl !== undefined && !connection.cloudProvider) connection.ssl = ssl;
     if (caCertificate !== undefined && connection.cloudProvider) connection.caCertificate = caCertificate || null;
+    if (picked.value !== undefined) connection.agent = picked.value;
     connection.accessMode = connAccessMode;
 
     await connection.save();
@@ -299,6 +327,7 @@ exports.testConnectionRoute = async (req, res) => {
   try {
     const { type, host, port, username, database, ssl, connectionId } = req.body;
     let { password, connectionString, cloudProvider, caCertificate } = req.body;
+    let agent = req.body.agent;
 
     // Testing a saved connection: the form has no password, so use the saved one
     if (connectionId) {
@@ -320,14 +349,22 @@ exports.testConnectionRoute = async (req, res) => {
       if (!password && saved.password && type !== 'mongodb' && hostChanged(host, saved.host)) {
         return res.status(400).json({ message: HOST_CHANGED_MESSAGE });
       }
+      if (agent === undefined) agent = saved.agent;
+      if (!password && saved.password && type !== 'mongodb' && !sameAgent(agent, saved.agent)) {
+        return res.status(400).json({ message: AGENT_CHANGED_MESSAGE });
+      }
       if (!password) password = saved.password;
       cloudProvider = saved.cloudProvider;
       if (caCertificate === undefined) caCertificate = saved.caCertificate;
     }
 
+    const picked = await pickAgent(agent || null, type, cloudProvider);
+    if (picked.error) return res.status(400).json({ success: false, message: picked.error });
+
     const result = await testConnection({
       type, host, port, username,
-      password, database, connectionString, ssl, cloudProvider, caCertificate
+      password, database, connectionString, ssl, cloudProvider, caCertificate,
+      agent: picked.value || null,
     });
 
     if (req.user?.id) {
