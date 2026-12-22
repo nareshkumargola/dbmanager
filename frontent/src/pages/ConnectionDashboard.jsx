@@ -371,7 +371,7 @@ export default function ConnectionDashboard() {
 
   // Output Dataset Table Pagination & Column Sorting States
   const [resultPage, setResultPage] = useState(1);
-  const [resultRowsPerPage, setResultRowsPerPage] = useState(10);
+  const [resultRowsPerPage, setResultRowsPerPage] = useState(250);
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState(null); // 'asc' | 'desc' | null
 
@@ -2474,11 +2474,10 @@ export default function ConnectionDashboard() {
                                     }}
                                     className="text-xs font-bold px-2 py-1 bg-white border border-gray-300 rounded-lg text-gray-800 outline-none focus:border-teal-500 cursor-pointer shadow-3xs"
                                   >
-                                    <option value={10}>10 per page</option>
-                                    <option value={20}>20 per page</option>
-                                    <option value={30}>30 per page</option>
-                                    <option value={50}>50 per page</option>
                                     <option value={100}>100 per page</option>
+                                    <option value={250}>250 per page</option>
+                                    <option value={500}>500 per page</option>
+                                    <option value={1000}>1,000 per page</option>
                                   </select>
                                 </div>
 
@@ -2598,6 +2597,32 @@ export default function ConnectionDashboard() {
                               ))}
                             </tbody>
                           </table>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-gray-200 bg-gray-50/90">
+                          <span className="text-xs text-gray-600">
+                            Showing <b>{(startResultIndex + 1).toLocaleString()}</b>–<b>{Math.min(startResultIndex + resultRowsPerPage, totalResultRows).toLocaleString()}</b> of <b>{totalResultRows.toLocaleString()}</b>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setResultPage(prev => Math.max(prev - 1, 1))}
+                              disabled={resultPage === 1}
+                              className="px-3 py-1.5 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                            >
+                              ← Prev
+                            </button>
+                            <span className="text-xs font-bold text-gray-700 font-mono px-1">
+                              {resultPage} / {totalResultPages}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setResultPage(prev => Math.min(prev + 1, totalResultPages))}
+                              disabled={resultPage >= totalResultPages}
+                              className="px-3 py-1.5 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                            >
+                              More 1,000 →
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
