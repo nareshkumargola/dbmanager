@@ -154,7 +154,14 @@ const toEditorResult = (result) => {
   return last?.rows || [];
 };
 
-const runPgEditorQueryDetailed = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SECONDS } = {}) => {
+const cancelPgQuery = (client) => {
+  const activeQuery = client.activeQuery;
+  if (!activeQuery) return false;
+  client.cancel(client, activeQuery);
+  return true;
+};
+
+const runPgEditorQueryDetailed = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SECONDS, onCancel } = {}) => {
   const prepared = addDefaultRowLimit(query);
   let client;
   try {
@@ -168,7 +175,9 @@ const runPgEditorQueryDetailed = async (pool, query, { timeoutSeconds = QUERY_TI
   let broken;
   try {
     await client.query(`SET statement_timeout = ${Math.round(timeoutSeconds * 1000)}`);
-    const result = await client.query(prepared.query);
+    const queryPromise = client.query(prepared.query);
+    onCancel?.(() => cancelPgQuery(client));
+    const result = await queryPromise;
     let results = toEditorResult(result);
     const truncated = prepared.limited && Array.isArray(results) && results.length > MAX_RESULT_ROWS;
     if (truncated) results = results.slice(0, MAX_RESULT_ROWS);
@@ -200,4 +209,5 @@ module.exports = {
   poolState,
   QUERY_TIMEOUT_SECONDS,
   MAX_RESULT_ROWS,
+  cancelPgQuery,
 };

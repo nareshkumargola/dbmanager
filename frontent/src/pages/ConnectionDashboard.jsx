@@ -14,6 +14,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import OverviewTrend from '../components/OverviewTrend';
 import EngineIcon from '../components/EngineIcon';
 import { createIndentKeyHandler, extractSimpleSelectTable, formatResultCell, formatSql } from '../utils/queryResults';
+import { executeQueryJob, isBackgroundQuery } from '../utils/queryJobs';
 
 const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'MongoDB', oracle: 'Oracle' };
 
@@ -1864,7 +1865,10 @@ export default function ConnectionDashboard() {
     setSortDirection(null);
     try {
       const queryPath = `/connections/${id}/query${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`;
-      const res = await API.post(queryPath, { query: queryToRun });
+      const requestBody = { query: queryToRun };
+      const res = isBackgroundQuery(queryToRun)
+        ? await executeQueryJob(queryPath, requestBody)
+        : await API.post(queryPath, requestBody);
 
       if (res.data.databaseChanged) {
         setQueryMsg(`Database changed to ${res.data.databaseChanged}`);

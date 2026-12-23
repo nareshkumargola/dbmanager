@@ -6,8 +6,9 @@ const { saveHistory } = require('./queryHistoryController');
 const { saveSlowQuery } = require('./slowQueryController');
 const { getConnection } = require('../connections/connectionManager');
 const pgCatalog = require('../utils/pgCatalog');
-const { runPgEditorQueryDetailed } = require('../utils/pgEditorQuery');
+const { runPgEditorQueryDetailed, QUERY_TIMEOUT_SECONDS } = require('../utils/pgEditorQuery');
 const { addDefaultRowLimit: addMysqlDefaultRowLimit, limitEditorResults } = require('../utils/mysqlEditorQuery');
+const { registerQueryExecution } = require('../utils/queryExecutionRegistry');
 const {
   buildTablePage,
   parseTablePagination,
@@ -15,6 +16,7 @@ const {
   quoteSqlIdentifier,
 } = require('../utils/tablePagination');
 require('dotenv').config();
+const DATABASE_QUERY_TIMEOUT_MS = QUERY_TIMEOUT_SECONDS * 1000;
 
 const checkAccess = (connection, user) => {
   if (user.role === 'admin') return true;
@@ -81,6 +83,7 @@ const sanitizeQuery = (sql) => {
 
 // ─── QUERY RUN + HISTORY SAVE ─────────────────────
 exports.runMysqlQuery = async (req, res) => {
+  let executionHandle;
   try {
     const { query: rawQuery } = req.body;
     const query = sanitizeQuery(rawQuery);
@@ -141,7 +144,17 @@ exports.runMysqlQuery = async (req, res) => {
         const mysqlConn = await conn.getConnection();
         try {
           await mysqlConn.query(`USE \`${useDb}\``);
-          const [resRows] = await mysqlConn.query(preparedQuery.query);
+          executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, connectionId);
+          const queryPromise = mysqlConn.query({
+            sql: preparedQuery.query,
+            timeout: DATABASE_QUERY_TIMEOUT_MS,
+          });
+          executionHandle?.setCancel(async () => {
+            if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
+            await conn.query(`KILL QUERY ${mysqlConn.threadId}`);
+            return true;
+          });
+          const [resRows] = await queryPromise;
           const bounded = limitEditorResults(resRows, preparedQuery.limited);
           results = bounded.results;
           truncated = bounded.truncated;
@@ -149,17 +162,47 @@ exports.runMysqlQuery = async (req, res) => {
           mysqlConn.release();
         }
       } else {
-        const [resRows] = await conn.query(preparedQuery.query);
-        const bounded = limitEditorResults(resRows, preparedQuery.limited);
-        results = bounded.results;
-        truncated = bounded.truncated;
+        const mysqlConn = await conn.getConnection();
+        try {
+          executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, connectionId);
+          const queryPromise = mysqlConn.query({
+            sql: preparedQuery.query,
+            timeout: DATABASE_QUERY_TIMEOUT_MS,
+          });
+          executionHandle?.setCancel(async () => {
+            if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
+            await conn.query(`KILL QUERY ${mysqlConn.threadId}`);
+            return true;
+          });
+          const [resRows] = await queryPromise;
+          const bounded = limitEditorResults(resRows, preparedQuery.limited);
+          results = bounded.results;
+          truncated = bounded.truncated;
+        } finally {
+          mysqlConn.release();
+        }
       }
     } else {
       const preparedQuery = addMysqlDefaultRowLimit(query);
-      const [resRows] = await mysqlPool.query(preparedQuery.query);
-      const bounded = limitEditorResults(resRows, preparedQuery.limited);
-      results = bounded.results;
-      truncated = bounded.truncated;
+      const mysqlConn = await mysqlPool.getConnection();
+      try {
+        executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, connectionId);
+        const queryPromise = mysqlConn.query({
+          sql: preparedQuery.query,
+          timeout: DATABASE_QUERY_TIMEOUT_MS,
+        });
+        executionHandle?.setCancel(async () => {
+          if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
+          await mysqlPool.query(`KILL QUERY ${mysqlConn.threadId}`);
+          return true;
+        });
+        const [resRows] = await queryPromise;
+        const bounded = limitEditorResults(resRows, preparedQuery.limited);
+        results = bounded.results;
+        truncated = bounded.truncated;
+      } finally {
+        mysqlConn.release();
+      }
     }
 
     const executionTime = Date.now() - startTime;
@@ -239,6 +282,8 @@ exports.runMysqlQuery = async (req, res) => {
       console.error('History save error:', e.message);
     }
     res.status(500).json({ message: 'Query Error', error: err.message });
+  } finally {
+    executionHandle?.finish();
   }
 };
 
@@ -425,6 +470,7 @@ exports.getPostgresStats = async (req, res) => {
 };
 
 exports.runPostgresQuery = async (req, res) => {
+  let executionHandle;
   try {
     const { query } = req.body;
     const connectionId = req.query.connectionId;
@@ -457,7 +503,10 @@ exports.runPostgresQuery = async (req, res) => {
     // Execution time track karo
     const startTime = Date.now();
     
-    const result = await runPgEditorQueryDetailed(conn, query);
+    executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, connectionId);
+    const result = await runPgEditorQueryDetailed(conn, query, {
+      onCancel: (cancel) => executionHandle?.setCancel(cancel),
+    });
     const executionTime = Date.now() - startTime;
     const { results, truncated } = result;
     const rowsAffected = Array.isArray(results)
@@ -514,5 +563,7 @@ exports.runPostgresQuery = async (req, res) => {
       console.error('History save error:', e.message);
     }
     res.status(500).json({ message: 'Query Error', error: err.message });
+  } finally {
+    executionHandle?.finish();
   }
 };

@@ -142,11 +142,13 @@ const {
 const {
   startBackgroundHealthMonitor,
 } = require("./services/healthMonitoringService");
+const { startQueryJobWorker } = require("./services/queryJobService");
 
 const PORT = process.env.PORT || 5001;
 server.listen(PORT, async () => {
   console.log(`🚀 Server is runing at http://localhost:${PORT}`);
   await connectAppDB();
+  startQueryJobWorker(app);
 
   // Start persistent background binlog poller daemon
   startBackgroundBinlogPoller(io);

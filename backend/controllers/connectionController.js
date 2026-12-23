@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Connection = require('../models/connectionModel');
 const { getConnection, testConnection, closeConnection, CONNECT_TIMEOUT_MS } = require('../connections/connectionManager');
-const { runPgEditorQueryDetailed } = require('../utils/pgEditorQuery');
+const { runPgEditorQueryDetailed, QUERY_TIMEOUT_SECONDS } = require('../utils/pgEditorQuery');
 const { describeQueryError } = require('../utils/queryErrors');
 const { saveHistory } = require('./queryHistoryController');
 const { recordAppChange } = require('../services/changeLog');
@@ -15,12 +15,15 @@ const mongoCatalog = require('../utils/mongoCatalog');
 const oracleCatalog = require('../utils/oracleCatalog');
 const { getStatsTrends, recordStatsSnapshot } = require('../utils/databaseStatsHistory');
 const { addDefaultRowLimit: addMysqlDefaultRowLimit, limitEditorResults } = require('../utils/mysqlEditorQuery');
+const { registerQueryExecution } = require('../utils/queryExecutionRegistry');
 const {
   buildTablePage,
   parseTablePagination,
   quoteMySqlIdentifier,
   quoteQualifiedSqlIdentifier,
 } = require('../utils/tablePagination');
+
+const DATABASE_QUERY_TIMEOUT_MS = QUERY_TIMEOUT_SECONDS * 1000;
 
 const getObjectCounts = async (conn, type, database) => {
   const counts = { totalTables: 0, views: 0, procedures: 0, functions: 0, triggers: 0, indexes: 0, constraints: 0 };
@@ -1106,6 +1109,7 @@ const sanitizeQuery = (sql) => {
 
 // ─── QUERY RUN KARO ───────────────────────────────
 exports.runQuery = async (req, res) => {
+  let executionHandle;
   try {
     const { id } = req.params;
     const { query: rawQuery } = req.body;
@@ -1157,6 +1161,7 @@ exports.runQuery = async (req, res) => {
     }
 
     const { conn, type } = await getConnection(connection, database);
+    executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, id);
     const startTime = Date.now();
     let results = [];
     let resultsTruncated = false;
@@ -1169,34 +1174,47 @@ exports.runQuery = async (req, res) => {
 
     if (type === 'mysql') {
       const preparedQuery = addMysqlDefaultRowLimit(query);
-      if (database) {
-        const mysqlConn = await conn.getConnection();
-        try {
-          await mysqlConn.query(`USE \`${database}\``);
-          const [rows] = await mysqlConn.query(preparedQuery.query);
-          const bounded = limitEditorResults(rows, preparedQuery.limited);
-          results = bounded.results;
-          resultsTruncated = bounded.truncated;
-        } finally {
-          mysqlConn.release();
-        }
-      } else {
-        const [rows] = await conn.execute(preparedQuery.query);
+      const mysqlConn = await conn.getConnection();
+      try {
+        if (database) await mysqlConn.query(`USE \`${database}\``);
+        const queryPromise = mysqlConn.query({
+          sql: preparedQuery.query,
+          timeout: DATABASE_QUERY_TIMEOUT_MS,
+        });
+        executionHandle?.setCancel(async () => {
+          if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
+          await conn.query(`KILL QUERY ${mysqlConn.threadId}`);
+          return true;
+        });
+        const [rows] = await queryPromise;
         const bounded = limitEditorResults(rows, preparedQuery.limited);
         results = bounded.results;
         resultsTruncated = bounded.truncated;
+      } finally {
+        mysqlConn.release();
       }
     }
 
     else if (type === 'postgresql') {
       // With a time limit, so one heavy query cannot keep a shared connection busy
-      const queryResult = await runPgEditorQueryDetailed(conn, query);
+      const queryResult = await runPgEditorQueryDetailed(conn, query, {
+        onCancel: (cancel) => executionHandle?.setCancel(cancel),
+      });
       results = queryResult.results;
       resultsTruncated = queryResult.truncated;
     }
 
     else if (type === 'mongodb') {
       const mongoDb = conn.db(database || connection.database || 'test');
+      const mongoAbortController = new AbortController();
+      executionHandle?.setCancel(() => {
+        mongoAbortController.abort(new Error('Query cancelled by user.'));
+        return true;
+      });
+      const mongoReadOptions = {
+        maxTimeMS: DATABASE_QUERY_TIMEOUT_MS,
+        signal: mongoAbortController.signal,
+      };
       const clean = query.replace(/;+\s*$/, '').trim();
       const upper = clean.toUpperCase();
 
@@ -1249,7 +1267,7 @@ exports.runQuery = async (req, res) => {
           }
         }
 
-        const docs = await mongoDb.collection(collectionName).find(filter).limit(limit).toArray();
+        const docs = await mongoDb.collection(collectionName).find(filter, mongoReadOptions).limit(limit).toArray();
         results = docs.map(doc => sanitizeMongoDoc(doc));
       } else {
         const shellMatch = clean.match(/^db\.(?:getCollection\(['"]([^'"]+)['"]\)|([a-zA-Z0-9_-]+))\.(find|findOne|countDocuments|count|aggregate|insertOne|insertMany|updateOne|updateMany|deleteOne|deleteMany)\(([\s\S]*)\)$/);
@@ -1273,16 +1291,16 @@ exports.runQuery = async (req, res) => {
           }
 
           if (method === 'find') {
-            const docs = await mongoDb.collection(collectionName).find(args[0] || {}).limit(100).toArray();
+            const docs = await mongoDb.collection(collectionName).find(args[0] || {}, mongoReadOptions).limit(100).toArray();
             results = docs.map(doc => sanitizeMongoDoc(doc));
           } else if (method === 'findOne') {
-            const doc = await mongoDb.collection(collectionName).findOne(args[0] || {});
+            const doc = await mongoDb.collection(collectionName).findOne(args[0] || {}, mongoReadOptions);
             results = doc ? [sanitizeMongoDoc(doc)] : [];
           } else if (method === 'count' || method === 'countDocuments') {
-            const count = await mongoDb.collection(collectionName).countDocuments(args[0] || {});
+            const count = await mongoDb.collection(collectionName).countDocuments(args[0] || {}, mongoReadOptions);
             results = [{ total_count: count }];
           } else if (method === 'aggregate') {
-            const docs = await mongoDb.collection(collectionName).aggregate(args[0] || []).toArray();
+            const docs = await mongoDb.collection(collectionName).aggregate(args[0] || [], mongoReadOptions).toArray();
             results = docs.map(doc => sanitizeMongoDoc(doc));
           } else {
             const writeResult = await mongoDb.collection(collectionName)[method](...args);
@@ -1290,12 +1308,12 @@ exports.runQuery = async (req, res) => {
           }
         } else if (clean.startsWith('{') && clean.endsWith('}')) {
           const filter = JSON.parse(clean);
-          const collections = await mongoDb.listCollections().toArray();
+          const collections = await mongoDb.listCollections({}, mongoReadOptions).toArray();
           const targetCollection = collections[0]?.name || 'users';
-          const docs = await mongoDb.collection(targetCollection).find(filter).limit(100).toArray();
+          const docs = await mongoDb.collection(targetCollection).find(filter, mongoReadOptions).limit(100).toArray();
           results = docs.map(doc => sanitizeMongoDoc(doc));
         } else {
-          const docs = await mongoDb.collection(clean).find({}).limit(100).toArray();
+          const docs = await mongoDb.collection(clean).find({}, mongoReadOptions).limit(100).toArray();
           results = docs.map(doc => sanitizeMongoDoc(doc));
         }
       }
@@ -1315,9 +1333,20 @@ exports.runQuery = async (req, res) => {
       const previousCallTimeout = conn.callTimeout;
       conn.callTimeout = DATABASE_QUERY_TIMEOUT_MS;
 
-      for (const statement of statements) {
-        lastResult = await conn.execute(statement, [], { autoCommit: true });
-        totalRowsAffected += lastResult.rowsAffected || 0;
+      try {
+        for (const statement of statements) {
+          executionHandle?.setCancel(async () => {
+            await conn.break();
+            return true;
+          });
+          lastResult = await conn.execute(statement, [], {
+            autoCommit: true,
+            ...(maxRows ? { maxRows } : {}),
+          });
+          totalRowsAffected += lastResult.rowsAffected || 0;
+        }
+      } finally {
+        conn.callTimeout = previousCallTimeout;
       }
 
       results = lastResult?.rows || { success: true, rowsAffected: totalRowsAffected };
@@ -1459,6 +1488,8 @@ exports.runQuery = async (req, res) => {
         ? { hint: suggestion.hint, suggestedQuery: suggestion.suggestedQuery }
         : described.hint ? { hint: described.hint } : {}),
     });
+  } finally {
+    executionHandle?.finish();
   }
 };
 

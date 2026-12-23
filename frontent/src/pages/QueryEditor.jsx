@@ -8,6 +8,7 @@ import EditorThemeMenu from '../components/EditorThemeMenu';
 import CopyButtonContent from '../components/CopyButtonContent';
 import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
+import { executeQueryJob, isBackgroundQuery } from '../utils/queryJobs';
 import './ConnectionDashboard.css';
 import './QueryEditor.css';
 import EngineIcon from '../components/EngineIcon';
@@ -499,8 +500,11 @@ function QueryEditorContent({ user, location }) {
             const queryPath = `/connections/${target.connection._id}/query${params.toString() ? `?${params.toString()}` : ''}`;
             const requestBody = {
               query: queryToRun,
-              database: target.database
-            });
+              database: target.database,
+            };
+            const res = isBackgroundQuery(queryToRun)
+              ? await executeQueryJob(queryPath, requestBody)
+              : await API.post(queryPath, requestBody);
             const tEnd = performance.now();
             const data = res.data.results;
             const truncated = res.data.truncated === true;
@@ -588,7 +592,10 @@ function QueryEditorContent({ user, location }) {
       }
 
       const queryPath = `${path}${params.toString() ? `?${params.toString()}` : ''}`;
-      const res = await API.post(queryPath, { query: queryToRun });
+      const requestBody = { query: queryToRun };
+      const res = isBackgroundQuery(queryToRun)
+        ? await executeQueryJob(queryPath, requestBody)
+        : await API.post(queryPath, requestBody);
 
       const data = res.data.results;
       const endTime = performance.now();
