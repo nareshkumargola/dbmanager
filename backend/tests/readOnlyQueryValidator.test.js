@@ -57,3 +57,37 @@ test('blocks multi-statement SQL with a trailing write query', () => {
 
   assert.equal(result.isAllowed, false);
 });
+
+test('rejects read queries that write results or acquire row locks', () => {
+  for (const query of [
+    'SELECT * INTO new_table FROM orders',
+    'SELECT * FROM orders INTO OUTFILE \'/tmp/orders.csv\'',
+    'SELECT * FROM orders FOR UPDATE',
+    'SELECT * FROM orders LOCK IN SHARE MODE',
+  ]) {
+    const result = validateQueryPermissions(query, readUser, 'mysql', 'app', null, 'read');
+    assert.equal(result.isAllowed, false, query);
+  }
+});
+
+test('allows Oracle EXPLAIN PLAN only for read statements', () => {
+  const allowed = validateQueryPermissions(
+    'EXPLAIN PLAN FOR SELECT * FROM orders',
+    readUser,
+    'oracle',
+    'app',
+    null,
+    'read'
+  );
+  const rejected = validateQueryPermissions(
+    'EXPLAIN PLAN FOR DELETE FROM orders',
+    readUser,
+    'oracle',
+    'app',
+    null,
+    'read'
+  );
+
+  assert.equal(allowed.isAllowed, true);
+  assert.equal(rejected.isAllowed, false);
+});

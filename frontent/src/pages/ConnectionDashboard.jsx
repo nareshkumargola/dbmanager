@@ -1395,15 +1395,21 @@ export default function ConnectionDashboard() {
     setQueryError('');
     setQueryLoading(true);
     try {
-      const res = await API.post(`/connections/${id}/query`, {
+      const queryPath = `/connections/${id}/query`;
+      const requestBody = {
         query: queryText,
-        database: activeDb || connectionDetails?.database
-      });
+        database: activeDb || connectionDetails?.database,
+      };
+      const res = isBackgroundQuery(queryText)
+        ? await executeQueryJob(queryPath, requestBody)
+        : await API.post(queryPath, requestBody);
       setQueryResults(res.data.results || []);
       setQueryColumns(Array.isArray(res.data.results) && res.data.results.length > 0
         ? Object.keys(res.data.results[0])
         : []);
-      showToast(successMsg);
+      showToast(res.data.truncated
+        ? 'Results were limited for safety. Add a WHERE or LIMIT clause to control the output.'
+        : successMsg);
 
       if (selectedTable) {
         fetchTableData(selectedTable);

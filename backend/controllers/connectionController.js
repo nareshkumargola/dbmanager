@@ -99,6 +99,7 @@ const checkAccess = (connection, user) => {
   if (connection.allowedUsers && connection.allowedUsers.some(u => u.toString() === user.id)) return true;
   return false;
 };
+exports.checkAccess = checkAccess;
 
 // Network-level failures reaching the target database server (as opposed to SQL errors)
 const UNREACHABLE_CODES = ['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'NJS-500', 'NJS-501', 'NJS-503', 'NJS-510'];
@@ -1229,6 +1230,7 @@ exports.runQuery = async (req, res) => {
         const collectionName = fromMatch[1];
         let limit = 100;
         const limitMatch = clean.match(/LIMIT\s+(\d+)/i);
+        const explicitLimit = Boolean(limitMatch);
         if (limitMatch) limit = parseInt(limitMatch[1], 10);
 
         let filter = {};
@@ -1307,6 +1309,11 @@ exports.runQuery = async (req, res) => {
 
       let totalRowsAffected = 0;
       let lastResult;
+      const readQuery = /^(SELECT|WITH)\b/i.test(query.trim());
+      const hasExplicitLimit = /\b(?:FETCH\s+(?:FIRST|NEXT)|ROWNUM)\b/i.test(query);
+      const maxRows = readQuery ? (hasExplicitLimit ? TABLE_PREVIEW_ROW_LIMIT + 1 : MAX_RESULT_ROWS + 1) : undefined;
+      const previousCallTimeout = conn.callTimeout;
+      conn.callTimeout = DATABASE_QUERY_TIMEOUT_MS;
 
       for (const statement of statements) {
         lastResult = await conn.execute(statement, [], { autoCommit: true });
@@ -1314,6 +1321,13 @@ exports.runQuery = async (req, res) => {
       }
 
       results = lastResult?.rows || { success: true, rowsAffected: totalRowsAffected };
+      if (Array.isArray(results)) {
+        const rowLimit = hasExplicitLimit ? TABLE_PREVIEW_ROW_LIMIT : MAX_RESULT_ROWS;
+        if (results.length > rowLimit) {
+          resultsTruncated = true;
+          results = results.slice(0, rowLimit);
+        }
+      }
       if (!lastResult?.rows) {
         results.affectedRows = totalRowsAffected;
       }

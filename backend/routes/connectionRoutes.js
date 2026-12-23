@@ -6,6 +6,7 @@ const mysqlUserController = require('../controllers/mysqlUserController');
 const mongoUserController = require('../controllers/mongoUserController');
 const pgUserController = require('../controllers/pgUserController');
 const oracleUserController = require('../controllers/oracleUserController');
+const queryJobController = require('../controllers/queryJobController');
 const { protect, adminOnly, checkPermission } = require('../middlewares/authMiddleware');
 
 // Saare routes protected
@@ -20,6 +21,7 @@ router.delete('/:id', protect, checkPermission('connections'), connectionControl
 router.get('/:id/objects', protect, checkPermission('query'), connectionController.getDatabaseObjects);
 router.get('/:id/table/:tableName/ddl', protect, checkPermission('query'), connectionController.getTableDDL);
 router.get('/:id/table/:tableName', protect, checkPermission('query'), connectionController.getTableData);
+router.post('/:id/query/jobs', protect, checkPermission('query'), queryJobController.submitConnectionQuery);
 router.post('/:id/query', protect, checkPermission('query'), connectionController.runQuery);
 router.get('/:id/stats', protect, checkPermission('query'), connectionController.getDatabaseStats);
 router.get('/:id/databases', protect, checkPermission('query'), connectionController.getDatabases);

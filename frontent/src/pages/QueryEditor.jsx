@@ -496,7 +496,8 @@ function QueryEditorContent({ user, location }) {
           try {
             const params = new URLSearchParams();
             if (target.database) params.append('database', target.database);
-            const res = await API.post(`/connections/${target.connection._id}/query?${params.toString()}`, {
+            const queryPath = `/connections/${target.connection._id}/query${params.toString() ? `?${params.toString()}` : ''}`;
+            const requestBody = {
               query: queryToRun,
               database: target.database
             });
@@ -520,6 +521,7 @@ function QueryEditorContent({ user, location }) {
               columns: colList,
               rowCount,
               affectedRows: data?.affectedRows,
+              truncated: Boolean(res.data.truncated),
               message: Array.isArray(data)
                 ? `${data.length} rows retrieved${truncated ? ' (first 100 rows only; add LIMIT or WHERE to narrow results)' : ''}`
                 : (data?.affectedRows !== undefined ? `${data.affectedRows} rows affected` : 'Success')

@@ -243,8 +243,33 @@ function validateQueryPermissions(rawQuery, user, dbType, targetDatabase, connec
       }
 
       let firstWord = tokens[0];
+      const hasWriteInto = /\bINTO\b/i.test(normalized);
+      const hasRowLock = /\bFOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i.test(normalized);
+      if (hasWriteInto || hasRowLock) {
+        return {
+          isAllowed: false,
+          error: 'Access Denied: Background read-only queries cannot write into tables/files or acquire row locks.',
+        };
+      }
+
       if (firstWord === 'EXPLAIN') {
         const nextWord = tokens[1] || '';
+        if (type === 'oracle' && nextWord === 'PLAN' && tokens[2] === 'FOR') {
+          const explainedVerb = tokens[3] || '';
+          if (!['SELECT', 'WITH'].includes(explainedVerb)) {
+            return {
+              isAllowed: false,
+              error: `Access Denied: Read User accounts cannot explain '${explainedVerb || 'UNKNOWN'}' statements.`,
+            };
+          }
+          if (explainedVerb === 'WITH' && tokens.slice(4).some(token => forbiddenKeywords.includes(token))) {
+            return {
+              isAllowed: false,
+              error: 'Access Denied: Read User accounts cannot explain a CTE containing a write operation.',
+            };
+          }
+          continue;
+        }
         if (!allowedVerbs.includes(nextWord) && nextWord !== 'ANALYZE') {
           return {
             isAllowed: false,

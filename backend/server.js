@@ -103,6 +103,7 @@ const connectAppDB = async () => {
 const authRoutes = require("./routes/authRoutes");
 const connectionRoutes = require("./routes/connectionRoutes");
 const queryHistoryRoutes = require("./routes/queryHistoryRoutes");
+const queryJobRoutes = require("./routes/queryJobRoutes");
 const slowQueryRoutes = require("./routes/slowQueryRoutes");
 const userRoutes = require("./routes/userRoutes");
 const monitorRoutes = require("./routes/monitorRoutes");
@@ -117,6 +118,7 @@ const sftpRoutes = require("./routes/sftpRoutes");
 app.use("/api/auth", authRoutes);
 app.use("/api/connections", connectionRoutes);
 app.use("/api/history", queryHistoryRoutes);
+app.use("/api/query-jobs", queryJobRoutes);
 app.use("/api/slow-queries", slowQueryRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/saved-queries", savedQueryRoutes);

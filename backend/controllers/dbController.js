@@ -89,6 +89,7 @@ exports.runMysqlQuery = async (req, res) => {
     }
     const connectionId = req.query.connectionId;
     const database = req.query.database;
+    const preparedQuery = addMysqlDefaultRowLimit(query);
 
     // Read User role query validation
     const upperQuery = query.toUpperCase();
