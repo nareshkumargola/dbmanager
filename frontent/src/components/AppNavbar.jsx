@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import { useAuth } from '../context/AuthContext';
+import ConnectionTabs from './ConnectionTabs';
 import useTheme from '../hooks/useTheme';
 import useConnectionAlerts from '../hooks/useConnectionAlerts';
 import { usePreviousPage } from '../utils/navHistory';
@@ -100,6 +101,7 @@ export default function AppNavbar({
   ];
 
   return (
+    <>
     <header className="an-navbar sticky top-0 z-40 px-4 sm:px-6 flex items-center gap-3 transition-colors duration-300">
       {onToggleSidebar && (
         <button
@@ -332,5 +334,7 @@ export default function AppNavbar({
         </div>
       </div>
     </header>
+    <ConnectionTabs connections={connections} />
+    </>
   );
 }

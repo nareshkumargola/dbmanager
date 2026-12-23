@@ -1,0 +1,133 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { getConnectionId, updateConnectionTab } from '../utils/connectionTabs';
+
+const readTabs = (key) => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || '[]');
+    if (!Array.isArray(saved)) return [];
+    return saved.filter((tab) => {
+      if (!tab || typeof tab.id !== 'string' || typeof tab.to !== 'string') return false;
+      try {
+        const url = new URL(tab.to, window.location.origin);
+        return url.origin === window.location.origin && getConnectionId(url.pathname) === tab.id;
+      } catch {
+        return false;
+      }
+    });
+  } catch (error) {
+    console.error('Could not restore open connection tabs:', error);
+    return [];
+  }
+};
+
+export default function ConnectionTabs({ connections = [] }) {
+  const { user } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const storageKey = `dms.openConnectionTabs.${user?._id || user?.id || user?.email || 'user'}`;
+  const [tabState, setTabState] = useState(() => ({
+    storageKey,
+    route: null,
+    tabs: readTabs(storageKey),
+  }));
+  const activeConnectionId = getConnectionId(location.pathname);
+  const activePath = `${location.pathname}${location.search}${location.hash}`;
+  let tabs = tabState.tabs;
+  if (tabState.storageKey !== storageKey) {
+    tabs = readTabs(storageKey);
+    if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath);
+    setTabState({ storageKey, route: activePath, tabs });
+  } else if (tabState.route !== activePath) {
+    if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath);
+    setTabState({ ...tabState, route: activePath, tabs });
+  }
+  const connectionsById = useMemo(() => {
+    const connectionMap = {};
+    for (const connection of connections) {
+      connectionMap[String(connection._id)] = {
+        name: connection.name,
+        type: connection.type,
+      };
+    }
+    return connectionMap;
+  }, [connections]);
+
+  useEffect(() => {
+    if (tabState.storageKey !== storageKey) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(tabState.tabs));
+    } catch (error) {
+      console.error('Could not save open connection tabs:', error);
+    }
+  }, [storageKey, tabState]);
+
+  const connectionTabs = useMemo(() => tabs.map((tab) => ({
+    ...tab,
+    name: connectionsById[tab.id]?.name || `Connection ${tab.id.slice(-4)}`,
+    type: connectionsById[tab.id]?.type,
+  })), [tabs, connectionsById]);
+
+  const closeTab = (event, tabId) => {
+    event.stopPropagation();
+    const index = tabs.findIndex((tab) => tab.id === tabId);
+    const nextTab = tabs[index + 1] || tabs[index - 1];
+    setTabState((previous) => ({
+      ...previous,
+      tabs: previous.tabs.filter((tab) => tab.id !== tabId),
+    }));
+    if (activeConnectionId === tabId) {
+      navigate(nextTab?.to || '/connections', { replace: true });
+    }
+  };
+
+  if (!connectionTabs.length) return null;
+
+  return (
+    <div className="flex min-h-11 items-center gap-2 border-b border-slate-200 bg-white px-3">
+      <nav aria-label="Open database connections" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+        {connectionTabs.map((tab) => {
+          const isActive = tab.id === activeConnectionId;
+          return (
+            <div
+              key={tab.id}
+              className={`group flex max-w-56 shrink-0 items-center gap-2 rounded-t-md border px-2 py-1 text-xs transition ${
+                isActive
+                  ? 'border-slate-300 border-b-white bg-white font-semibold text-slate-900'
+                  : 'border-transparent bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => navigate(tab.to)}
+                title={`${tab.name}${tab.type ? ` (${tab.type})` : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                className="flex min-w-0 items-center gap-2 py-1 text-left"
+              >
+                <span className="truncate">{tab.name}</span>
+                {tab.type && <span className="shrink-0 text-[10px] uppercase text-slate-400">{tab.type}</span>}
+              </button>
+              <button
+                type="button"
+                aria-label={`Close ${tab.name} tab`}
+                title={`Close ${tab.name} tab`}
+                onClick={(event) => closeTab(event, tab.id)}
+                className="rounded px-1 text-slate-400 hover:bg-slate-200 hover:text-slate-800"
+              >
+                ×
+              </button>
+            </div>
+          );
+        })}
+      </nav>
+      <button
+        type="button"
+        onClick={() => navigate('/connections')}
+        className="shrink-0 rounded-md px-2.5 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+      >
+        + Open connection
+      </button>
+    </div>
+  );
+}
