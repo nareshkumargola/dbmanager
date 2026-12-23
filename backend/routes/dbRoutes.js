@@ -7,6 +7,7 @@ const { protect, checkPermission } = require('../middlewares/authMiddleware');
 router.get('/mysql/tables', protect, checkPermission('query'), dbController.getMysqlTables);
 router.get('/mysql/table/:tableName', protect, checkPermission('query'), dbController.getMysqlTableData);
 router.post('/mysql/query', protect, checkPermission('query'), dbController.runMysqlQuery);
+router.post('/query/cancel', protect, checkPermission('query'), dbController.cancelQuery);
 router.get('/mysql/stats', protect, checkPermission('query'), dbController.getMysqlStats);
 
 // ─── MONGODB ROUTES ───────────────────────────────

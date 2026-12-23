@@ -6,8 +6,12 @@ import Navbar from '../components/Navbar';
 import { useAuth } from '../context/AuthContext';
 import EditorThemeMenu from '../components/EditorThemeMenu';
 import CopyButtonContent from '../components/CopyButtonContent';
+import SqlFindReplace from '../components/SqlFindReplace';
 import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
+import { getRunnableQuery } from '../utils/querySelection';
+import { indentQuerySelection, insertNewlineWithIndent, insertPastedText } from '../utils/queryEditorText';
+import { formatSqlQuery } from '../utils/queryEditorTools';
 import './ConnectionDashboard.css';
 import './QueryEditor.css';
 import EngineIcon from '../components/EngineIcon';
@@ -88,6 +92,9 @@ function QueryEditorContent({ user, location }) {
       : tab));
   };
   const [showHistory, setShowHistory] = useState(false);
+  const activeExecutionsRef = useRef([]);
+  const cancelledExecutionsRef = useRef(new Set());
+  const [cancellingQuery, setCancellingQuery] = useState(false);
   const [showSaveScriptModal, setShowSaveScriptModal] = useState(false);
   const [showSavedQueriesModal, setShowSavedQueriesModal] = useState(false);
   const [savedQueries, setSavedQueries] = useState([]);
@@ -444,18 +451,18 @@ function QueryEditorContent({ user, location }) {
     setExecutionTime(null);
     setIndexRecommendation(null);
     setLoading(true);
+    activeExecutionsRef.current = [];
+    cancelledExecutionsRef.current.clear();
+    setCancellingQuery(false);
 
     let queryToRun = queryOverride ?? query;
     let isSelection = false;
 
-    if (!forceRunAll && textareaRef.current) {
-      const start = textareaRef.current.selectionStart;
-      const end = textareaRef.current.selectionEnd;
-      const selectedText = query.substring(start, end).trim();
-      if (selectedText) {
-        queryToRun = selectedText;
-        isSelection = true;
-      }
+    if (queryOverride === null && !forceRunAll && textareaRef.current) {
+      const { selectionStart, selectionEnd, value } = textareaRef.current;
+      const selectedText = value.slice(selectionStart, selectionEnd).trim();
+      queryToRun = getRunnableQuery(value, selectionStart, selectionEnd);
+      isSelection = Boolean(selectedText);
     }
 
     if (!queryToRun.trim()) {
@@ -491,12 +498,18 @@ function QueryEditorContent({ user, location }) {
       try {
         const batchResultsArr = await Promise.all(targets.map(async (target) => {
           const tStart = performance.now();
+          const queryExecutionId = crypto.randomUUID();
+          activeExecutionsRef.current.push({
+            queryExecutionId,
+            cancelPath: `/connections/${target.connection._id}/query/cancel`,
+          });
           try {
             const params = new URLSearchParams();
             if (target.database) params.append('database', target.database);
             const res = await API.post(`/connections/${target.connection._id}/query?${params.toString()}`, {
               query: queryToRun,
-              database: target.database
+              database: target.database,
+              queryExecutionId,
             });
             const tEnd = performance.now();
             const data = res.data.results;
@@ -518,7 +531,7 @@ function QueryEditorContent({ user, location }) {
               rowCount,
               affectedRows: data?.affectedRows,
               message: Array.isArray(data)
-                ? `${data.length} rows retrieved`
+                ? `${data.length} rows retrieved${data.length === 250 ? ' — Want more? Use LIMIT.' : ''}`
                 : (data?.affectedRows !== undefined ? `${data.affectedRows} rows affected` : 'Success')
             };
           } catch (err) {
@@ -535,7 +548,9 @@ function QueryEditorContent({ user, location }) {
               columns: [],
               rowCount: 0,
               // The database's message, then why it happened and what to do (when the server knows)
-              error: [
+              error: cancelledExecutionsRef.current.has(queryExecutionId)
+                ? 'Query cancelled by user.'
+                : [
                 err.response?.data?.error || err.response?.data?.message || err.message || 'Execution failed',
                 err.response?.data?.reason && `\nWhy: ${err.response.data.reason}`,
                 err.response?.data?.hint && `What to do: ${err.response.data.hint}`,
@@ -564,6 +579,9 @@ function QueryEditorContent({ user, location }) {
       } catch (err) {
         setError(err.message || 'Batch execution failed');
       } finally {
+        activeExecutionsRef.current = [];
+        cancelledExecutionsRef.current.clear();
+        setCancellingQuery(false);
         setLoading(false);
       }
       return;
@@ -583,7 +601,9 @@ function QueryEditorContent({ user, location }) {
       }
 
       const queryPath = `${path}${params.toString() ? `?${params.toString()}` : ''}`;
-      const res = await API.post(queryPath, { query: queryToRun });
+      const queryExecutionId = crypto.randomUUID();
+      activeExecutionsRef.current = [{ queryExecutionId, cancelPath: '/db/query/cancel' }];
+      const res = await API.post(queryPath, { query: queryToRun, queryExecutionId });
 
       const data = res.data.results;
       const endTime = performance.now();
@@ -594,7 +614,7 @@ function QueryEditorContent({ user, location }) {
       if (Array.isArray(data) && data.length > 0) {
         setColumns(Object.keys(data[0]));
         setResults(data);
-        setMessage(`${data.length} rows retrieved${isSelection ? ' (Executed selection)' : ''}`);
+        setMessage(`${data.length} rows retrieved${data.length === 250 ? ' — Want more? Use LIMIT.' : ''}${isSelection ? ' (Executed selection)' : ''}`);
       }
       // INSERT/UPDATE/DELETE — affected rows aayenge
       else if (data?.affectedRows !== undefined) {
@@ -627,13 +647,43 @@ function QueryEditorContent({ user, location }) {
 
     } catch (err) {
       setError(
-        err.response?.data?.error ||
-        err.response?.data?.message ||
-        err.message ||
-        'Query failed!'
+        activeExecutionsRef.current.some(({ queryExecutionId }) => cancelledExecutionsRef.current.has(queryExecutionId))
+          ? 'Query cancelled by user.'
+          : err.response?.data?.error ||
+            err.response?.data?.message ||
+            err.message ||
+            'Query failed!'
       );
     } finally {
+      activeExecutionsRef.current = [];
+      cancelledExecutionsRef.current.clear();
+      setCancellingQuery(false);
       setLoading(false);
+    }
+  };
+
+  const cancelRunningQuery = async () => {
+    const activeExecutions = activeExecutionsRef.current;
+    if (activeExecutions.length === 0 || cancellingQuery) return;
+    activeExecutions.forEach(({ queryExecutionId }) => cancelledExecutionsRef.current.add(queryExecutionId));
+    setCancellingQuery(true);
+    try {
+      const results = await Promise.all(activeExecutions.map(async ({ queryExecutionId, cancelPath }) => {
+        const response = await API.post(cancelPath, { queryExecutionId });
+        return response.data.cancelled;
+      }));
+      if (!activeExecutionsRef.current.length) return;
+      if (results.some(Boolean)) {
+        setMessage('Cancellation requested. Waiting for the database...');
+      } else {
+        setMessage('Query is no longer running or cannot be cancelled.');
+        cancelledExecutionsRef.current.clear();
+        setCancellingQuery(false);
+      }
+    } catch (err) {
+      cancelledExecutionsRef.current.clear();
+      setCancellingQuery(false);
+      setError(err.response?.data?.message || err.message || 'Could not cancel the query.');
     }
   };
 
@@ -665,12 +715,14 @@ function QueryEditorContent({ user, location }) {
 
   const formatSQLQuery = () => {
     if (!query.trim()) return;
-    const formatted = query.trim()
-      .replace(/\s+/g, ' ')
-      .replace(/\b(SELECT|FROM|WHERE|JOIN|LEFT JOIN|RIGHT JOIN|INNER JOIN|ON|AND|OR|GROUP BY|ORDER BY|LIMIT|OFFSET|HAVING|VALUES|SET|UPDATE|DELETE FROM)\b/gi, '\n$1')
-      .replace(/\n\s*\n/g, '\n')
-      .trim();
-    setQuery(formatted);
+    try {
+      setQuery(formatSqlQuery(query, connectionType || 'mysql'));
+      setError('');
+      setMessage('SQL formatted.');
+      setShowSuggestions(false);
+    } catch (err) {
+      setError(err.message || 'Could not format this SQL query.');
+    }
   };
 
   const runExplain = () => {
@@ -761,9 +813,10 @@ function QueryEditorContent({ user, location }) {
 
   const selectSuggestion = (selectedToken) => {
     if (textareaRef.current) {
+      const currentQuery = textareaRef.current.value;
       const cursorIdx = textareaRef.current.selectionStart;
-      const textBeforeCursor = query.substring(0, cursorIdx);
-      const textAfterCursor = query.substring(cursorIdx);
+      const textBeforeCursor = currentQuery.substring(0, cursorIdx);
+      const textAfterCursor = currentQuery.substring(cursorIdx);
 
       const token = textBeforeCursor.match(/[`"A-Za-z0-9_$.]+$/)?.[0] || '';
       const newTextBefore = textBeforeCursor.slice(0, textBeforeCursor.length - token.length) + selectedToken;
@@ -960,8 +1013,9 @@ function QueryEditorContent({ user, location }) {
   // Keyboard shortcut — Ctrl+Enter se query run / Auto-complete handles
   const handleCopyQueryText = async () => {
     const textarea = textareaRef.current;
-    const selected = textarea ? query.substring(textarea.selectionStart, textarea.selectionEnd).trim() : '';
-    const textToCopy = selected || query;
+    const text = textarea?.value ?? query;
+    const selected = textarea ? text.substring(textarea.selectionStart, textarea.selectionEnd).trim() : '';
+    const textToCopy = selected || text;
     if (!textToCopy.trim()) {
       setError('Nothing to copy — the editor is empty.');
       return;
@@ -974,11 +1028,12 @@ function QueryEditorContent({ user, location }) {
   const toggleLineComment = () => {
     const textarea = textareaRef.current;
     if (!textarea) return;
+    const text = textarea.value;
     const { selectionStart, selectionEnd } = textarea;
-    const blockStart = query.lastIndexOf('\n', selectionStart - 1) + 1;
-    const nextBreak = query.indexOf('\n', selectionEnd);
-    const blockEnd = nextBreak === -1 ? query.length : nextBreak;
-    const lines = query.slice(blockStart, blockEnd).split('\n');
+    const blockStart = text.lastIndexOf('\n', selectionStart - 1) + 1;
+    const nextBreak = text.indexOf('\n', selectionEnd);
+    const blockEnd = nextBreak === -1 ? text.length : nextBreak;
+    const lines = text.slice(blockStart, blockEnd).split('\n');
     const commentMark = connectionType === 'mongodb' ? '//' : '--';
     const allCommented = lines.every((line) => !line.trim() || line.trimStart().startsWith(commentMark));
     const updated = lines.map((line) => {
@@ -986,12 +1041,37 @@ function QueryEditorContent({ user, location }) {
       if (!allCommented) return `${commentMark} ${line}`;
       return line.replace(new RegExp(`^(\\s*)${commentMark}\\s?`), '$1');
     }).join('\n');
-    setQuery(query.slice(0, blockStart) + updated + query.slice(blockEnd));
+    setQuery(text.slice(0, blockStart) + updated + text.slice(blockEnd));
     requestAnimationFrame(() => {
       textarea.focus();
       textarea.setSelectionRange(blockStart, blockStart + updated.length);
     });
   };
+  const applyEditorTextEdit = (edit) => {
+    setQuery(edit.text);
+    setShowSuggestions(false);
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+    });
+  };
+
+  const handleEditorPaste = (event) => {
+    const pastedText = event.clipboardData?.getData('text/plain');
+    if (pastedText === undefined) return;
+    event.preventDefault();
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    applyEditorTextEdit(insertPastedText(
+      textarea.value,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+      pastedText
+    ));
+  };
+
   const handleKeyDown = (e) => {
     if (showSuggestions && suggestions.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -1006,7 +1086,8 @@ function QueryEditorContent({ user, location }) {
       }
       if (e.key === 'Tab' || e.key === 'Enter') {
         e.preventDefault();
-        selectSuggestion(suggestions[selectedSuggestionIdx]);
+        e.stopPropagation();
+        selectSuggestion(suggestions[selectedSuggestionIdx] || suggestions[0]);
         return;
       }
       if (e.key === 'Escape') {
@@ -1024,6 +1105,26 @@ function QueryEditorContent({ user, location }) {
     if (e.ctrlKey && e.key === 'Enter') {
       e.preventDefault();
       runQuery(false);
+      return;
+    }
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const textarea = textareaRef.current;
+      if (textarea) {
+        applyEditorTextEdit(indentQuerySelection(
+          textarea.value,
+          textarea.selectionStart,
+          textarea.selectionEnd,
+          '  ',
+          e.shiftKey
+        ));
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.metaKey) {
+      e.preventDefault();
+      const textarea = textareaRef.current;
+      if (textarea) applyEditorTextEdit(insertNewlineWithIndent(textarea.value, textarea.selectionStart));
     }
     if (e.key === 'Escape' && isExpanded) {
       setIsExpanded(false);
@@ -1522,12 +1623,20 @@ function QueryEditorContent({ user, location }) {
 
             {/* Tools */}
             <div className="flex items-center gap-1.5 flex-wrap justify-end">
-              <button type="button" onClick={formatSQLQuery} disabled={!query.trim()} title="Beautify / format SQL" className="cd-qe-tool">
+              <button type="button" onClick={formatSQLQuery} disabled={!query.trim() || connectionType === 'mongodb'} title="Beautify / format SQL" className="cd-qe-tool">
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M4 6h16M4 12h10M4 18h13" />
                 </svg>
                 Beautify
               </button>
+              <SqlFindReplace
+                query={query}
+                setQuery={(value) => {
+                  setQuery(value);
+                  setShowSuggestions(false);
+                }}
+                textareaRef={textareaRef}
+              />
               {(executionMode === 'single'
                 ? connectionType && connectionType !== 'mongodb'
                 : (() => {
@@ -1605,6 +1714,7 @@ function QueryEditorContent({ user, location }) {
                     value={query}
                     onChange={(e) => handleTextareaChange(e.target.value)}
                     onKeyDown={handleKeyDown}
+                    onPaste={handleEditorPaste}
                     onScroll={handleScroll}
                     placeholder="Write your query — press Ctrl+Enter to run, Ctrl+/ to comment/uncomment"
                     className="sql-editor-textarea"
@@ -1683,6 +1793,15 @@ function QueryEditorContent({ user, location }) {
                         <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                       </svg>
                       Run All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelRunningQuery}
+                      disabled={!loading || cancellingQuery}
+                      title="Cancel the running query"
+                      className="cd-btn-outline !h-10 !border-rose-300 !text-rose-700 disabled:opacity-50"
+                    >
+                      {cancellingQuery ? 'Cancelling...' : 'Cancel'}
                     </button>
                   </div>
 
@@ -1974,7 +2093,10 @@ function QueryEditorContent({ user, location }) {
                   {activeTarget.status === 'success' && activeTarget.results?.length > 0 && (
                     <div className="aq-data">
                       <div className="aq-data-head">
-                        <span>{activeTarget.results.length} row{activeTarget.results.length !== 1 ? 's' : ''} returned</span>
+                        <span>
+                          {activeTarget.results.length} row{activeTarget.results.length !== 1 ? 's' : ''} returned
+                          {activeTarget.results.length === 250 && ' — Want more? Use LIMIT.'}
+                        </span>
                         <span className="font-mono">{activeTarget.executionTime} ms</span>
                       </div>
                       <div className="overflow-x-auto max-h-[450px]">

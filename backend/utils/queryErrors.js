@@ -81,7 +81,7 @@ const describeQueryError = (err, ctx = {}) => {
   // ── PostgreSQL ──
   if (code === '57014') {
     if (/statement timeout/i.test(message)) {
-      const seconds = err.timeoutSeconds || 60;
+      const seconds = err.timeoutSeconds || Number(process.env.QUERY_TIMEOUT_SECONDS) || 900;
       return {
         reason: `The query was stopped after ${seconds} seconds, the time limit for queries in the editor.`,
         hint: 'Make it lighter: add a WHERE filter or LIMIT, or select fewer columns. A long query holds a shared connection that other people need.',

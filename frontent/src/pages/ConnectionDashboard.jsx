@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, useEffectEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, useEffectEvent, useTransition } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import SlowQueryPanel from '../components/SlowQueryPanel';
@@ -9,12 +9,17 @@ import { useAuth } from '../context/AuthContext';
 import './ConnectionDashboard.css';
 import EditorThemeMenu from '../components/EditorThemeMenu';
 import CopyButtonContent from '../components/CopyButtonContent';
+import SqlFindReplace from '../components/SqlFindReplace';
 import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
 import OverviewTrend from '../components/OverviewTrend';
 import EngineIcon from '../components/EngineIcon';
+import { getRunnableQuery } from '../utils/querySelection';
+import { indentQuerySelection, insertNewlineWithIndent, insertPastedText } from '../utils/queryEditorText';
+import { formatSqlQuery } from '../utils/queryEditorTools';
 
 const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'MongoDB', oracle: 'Oracle' };
+const TABLE_PREVIEW_ROW_LIMIT = 1000;
 
 // Size change under the Database Size card, e.g. "1.25 MB"
 const formatTrendSize = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Number(mb).toFixed(2)} MB`);
@@ -34,6 +39,8 @@ export default function ConnectionDashboard() {
 
   const textareaRef = useRef(null);
   const fullscreenTextareaRef = useRef(null);
+  const activeQueryExecutionRef = useRef(null);
+  const cancelledQueryExecutionRef = useRef(null);
   const highlightRef = useRef(null);
   const fullscreenHighlightRef = useRef(null);
   const lineCounterRef = useRef(null);
@@ -96,6 +103,7 @@ export default function ConnectionDashboard() {
   };
   const [isOwner, setIsOwner] = useState(false);
   const [isQueryMaximized, setIsQueryMaximized] = useState(false);
+  const [cancellingQuery, setCancellingQuery] = useState(false);
 
   // Query editor appearance (saved per browser)
   const appearance = useEditorAppearance();
@@ -114,6 +122,9 @@ export default function ConnectionDashboard() {
   const [tableData, setTableData] = useState([]);
   const [tableColumns, setTableColumns] = useState([]);
   const [tableLoading, setTableLoading] = useState(false);
+  const [tableMoreLoading, setTableMoreLoading] = useState(false);
+  const [tableHasMore, setTableHasMore] = useState(false);
+  const [tableFetchSize, setTableFetchSize] = useState(250);
   const [tablePage, setTablePage] = useState(1);
   const [tableRowsPerPage, setTableRowsPerPage] = useState(20);
 
@@ -366,7 +377,8 @@ export default function ConnectionDashboard() {
 
   // Output Dataset Table Pagination & Column Sorting States
   const [resultPage, setResultPage] = useState(1);
-  const [resultRowsPerPage, setResultRowsPerPage] = useState(10);
+  const [resultRowsPerPage, setResultRowsPerPage] = useState(250);
+  const [isResultPagePending, startResultPageTransition] = useTransition();
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState(null); // 'asc' | 'desc' | null
 
@@ -528,31 +540,14 @@ export default function ConnectionDashboard() {
 
   const formatSQLQuery = () => {
     if (!query || !query.trim()) return;
-    const keywordsToFormat = [
-      'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'ON', 'AND', 'OR',
-      'GROUP BY', 'ORDER BY', 'LIMIT', 'OFFSET', 'HAVING', 'CREATE TABLE', 'DROP TABLE', 'ALTER TABLE',
-      'SET', 'VALUES', 'INTO', 'UPDATE', 'DELETE FROM'
-    ];
-    let formatted = query.trim();
-    keywordsToFormat.forEach(keyword => {
-      const regex = new RegExp(`\\b${keyword}\\b`, 'gi');
-      formatted = formatted.replace(regex, keyword);
-    });
-    formatted = formatted
-      .replace(/\bSELECT\b/g, '\nSELECT')
-      .replace(/\bFROM\b/g, '\nFROM')
-      .replace(/\bWHERE\b/g, '\nWHERE')
-      .replace(/\bJOIN\b/g, '\n  JOIN')
-      .replace(/\bAND\b/g, '\n  AND')
-      .replace(/\bOR\b/g, '\n  OR')
-      .replace(/\bGROUP BY\b/g, '\nGROUP BY')
-      .replace(/\bORDER BY\b/g, '\nORDER BY')
-      .replace(/\bVALUES\b/g, '\nVALUES')
-      .replace(/\bSET\b/g, '\nSET')
-      .replace(/\bUPDATE\b/g, '\nUPDATE')
-      .replace(/\bDELETE FROM\b/g, '\nDELETE FROM');
-    formatted = formatted.replace(/\n\s*\n/g, '\n').trim();
-    setQuery(formatted);
+    try {
+      setQuery(formatSqlQuery(query, dbType));
+      setQueryError('');
+      setQueryMsg('SQL formatted.');
+      setShowSuggestions(false);
+    } catch (err) {
+      setQueryError(err.message || 'Could not format this SQL query.');
+    }
   };
 
   const runExplain = () => {
@@ -743,26 +738,26 @@ export default function ConnectionDashboard() {
     const selectionEnd = textarea.selectionEnd;
     const textBeforeCursor = val.substring(0, selectionEnd);
     const lastWordMatch = textBeforeCursor.match(/([a-zA-Z_0-9]+)$/);
-    if (lastWordMatch) {
-      const typedWord = lastWordMatch[1];
-      const selectedSuggestion = suggestions[suggestionsActiveIndex];
-      const before = val.substring(0, selectionEnd - typedWord.length);
-      const after = val.substring(selectionEnd);
-      setQuery(before + selectedSuggestion + ' ' + after);
-      setShowSuggestions(false);
-      setTimeout(() => {
-        textarea.focus();
-        const newCursorPos = before.length + selectedSuggestion.length + 1;
-        textarea.setSelectionRange(newCursorPos, newCursorPos);
-      }, 0);
-    }
+    const typedWord = lastWordMatch?.[1] || '';
+    const selectedSuggestion = suggestions[suggestionsActiveIndex] || suggestions[0];
+    const before = val.substring(0, selectionEnd - typedWord.length);
+    const after = val.substring(selectionEnd);
+    const inserted = `${selectedSuggestion} `;
+    setQuery(before + inserted + after);
+    setShowSuggestions(false);
+    setTimeout(() => {
+      textarea.focus();
+      const newCursorPos = before.length + inserted.length;
+      textarea.setSelectionRange(newCursorPos, newCursorPos);
+    }, 0);
   };
 
   const handleCopyQueryText = async (textareaRefToUse) => {
     const textarea = textareaRefToUse?.current;
-    let textToCopy = query;
+    const text = textarea?.value ?? query;
+    let textToCopy = text;
     if (textarea) {
-      const selected = query.substring(textarea.selectionStart, textarea.selectionEnd).trim();
+      const selected = text.substring(textarea.selectionStart, textarea.selectionEnd).trim();
       if (selected) textToCopy = selected;
     }
 
@@ -821,12 +816,60 @@ export default function ConnectionDashboard() {
         setSuggestionsActiveIndex(prev => (prev - 1 + suggestions.length) % suggestions.length);
       } else if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
+        e.stopPropagation();
         insertSuggestion(textareaRefToUse);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setShowSuggestions(false);
       }
+      if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
     }
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const textarea = textareaRefToUse.current;
+      if (textarea) {
+        applyEditorTextEdit(indentQuerySelection(
+          textarea.value,
+          textarea.selectionStart,
+          textarea.selectionEnd,
+          '  ',
+          e.shiftKey
+        ), textareaRefToUse);
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const textarea = textareaRefToUse.current;
+      if (textarea) {
+        applyEditorTextEdit(insertNewlineWithIndent(textarea.value, textarea.selectionStart), textareaRefToUse);
+      }
+    }
+  };
+
+  const applyEditorTextEdit = (edit, textareaRefToUse) => {
+    setQuery(edit.text);
+    setShowSuggestions(false);
+    requestAnimationFrame(() => {
+      const textarea = textareaRefToUse.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+    });
+  };
+
+  const handleEditorPaste = (event, textareaRefToUse) => {
+    const pastedText = event.clipboardData?.getData('text/plain');
+    if (pastedText === undefined) return;
+    const textarea = textareaRefToUse.current;
+    if (!textarea) return;
+    event.preventDefault();
+    applyEditorTextEdit(insertPastedText(
+      textarea.value,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+      pastedText
+    ), textareaRefToUse);
   };
 
   // Query History
@@ -1197,23 +1240,44 @@ export default function ConnectionDashboard() {
     }
   };
 
-  const fetchTableData = useCallback(async (tableName) => {
-    setTableLoading(true);
+  const fetchTableData = useCallback(async (tableName, { offset = 0, append = false, limit = 250 } = {}) => {
+    if (append) {
+      setTableMoreLoading(true);
+    } else {
+      setTableLoading(true);
+      setTableHasMore(false);
+      setTableData([]);
+      setTableColumns([]);
+      setTablePage(1);
+    }
     setSelectedTable(tableName);
-    setTablePage(1);
     setActiveTab('table');
     try {
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      if (activeDb) params.set('database', activeDb);
       const res = await API.get(
-        `/connections/${id}/table/${encodeURIComponent(tableName)}${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`
+        `/connections/${id}/table/${encodeURIComponent(tableName)}?${params.toString()}`
       );
-      setTableData(res.data.rows);
-      setTableColumns(res.data.columns);
-    } catch {
-      setError('Failed to load table data');
+      const fetchedRows = res.data.rows || [];
+      setTableData((current) => append ? [...current, ...fetchedRows] : fetchedRows);
+      setTableColumns(res.data.columns || []);
+      setTableHasMore(Boolean(res.data.pagination?.hasMore));
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to load table data');
     } finally {
-      setTableLoading(false);
+      if (append) setTableMoreLoading(false);
+      else setTableLoading(false);
     }
   }, [id, activeDb]);
+
+  const loadMoreTableData = () => {
+    if (!selectedTable || tableLoading || tableMoreLoading || !tableHasMore) return;
+    fetchTableData(selectedTable, {
+      offset: tableData.length,
+      append: true,
+      limit: tableFetchSize,
+    });
+  };
 
   useEffect(() => {
     const requestedTable = new URLSearchParams(location.search).get('table');
@@ -1751,12 +1815,13 @@ export default function ConnectionDashboard() {
       setTableDetailsHasMore(false);
       loadTableDetails();
       if (selectedTable) {
-        API.get(`/connections/${id}/table/${selectedTable}?database=${encodeURIComponent(activeDb)}`)
+        API.get(`/connections/${id}/table/${encodeURIComponent(selectedTable)}?database=${encodeURIComponent(activeDb)}&limit=250&offset=0`)
           .then(res => {
             if (res.data?.rows) setTableData(res.data.rows);
             if (res.data?.columns) setTableColumns(res.data.columns);
+            setTableHasMore(Boolean(res.data?.pagination?.hasMore));
           })
-          .catch(() => { });
+          .catch(err => setError(err.response?.data?.message || 'Failed to refresh table data'));
       }
     } catch (err) {
       console.error('Failed to refresh database objects:', err);
@@ -1767,27 +1832,12 @@ export default function ConnectionDashboard() {
     let queryToRun = typeof overrideQuery === 'string' ? overrideQuery : query;
     let isSelection = false;
 
-    // Check if fullscreen editor is open and has selection
-    if (typeof overrideQuery === 'string') {
-      // Run exactly the given text
-    } else if (!forceRunAll && isQueryMaximized && fullscreenTextareaRef.current) {
-      const start = fullscreenTextareaRef.current.selectionStart;
-      const end = fullscreenTextareaRef.current.selectionEnd;
-      const selectedText = query.substring(start, end).trim();
-      if (selectedText) {
-        queryToRun = selectedText;
-        isSelection = true;
-      }
-    }
-    // Check if inline editor has selection
-    else if (!forceRunAll && textareaRef.current) {
-      const start = textareaRef.current.selectionStart;
-      const end = textareaRef.current.selectionEnd;
-      const selectedText = query.substring(start, end).trim();
-      if (selectedText) {
-        queryToRun = selectedText;
-        isSelection = true;
-      }
+    const activeEditor = isQueryMaximized ? fullscreenTextareaRef.current : textareaRef.current;
+    if (typeof overrideQuery !== 'string' && !forceRunAll && activeEditor) {
+      const { selectionStart, selectionEnd, value } = activeEditor;
+      const selectedText = value.slice(selectionStart, selectionEnd).trim();
+      queryToRun = getRunnableQuery(value, selectionStart, selectionEnd);
+      isSelection = Boolean(selectedText);
     }
 
     if (!queryToRun.trim()) return;
@@ -1815,9 +1865,13 @@ export default function ConnectionDashboard() {
     setResultPage(1);
     setSortColumn(null);
     setSortDirection(null);
+    const queryExecutionId = crypto.randomUUID();
+    activeQueryExecutionRef.current = { queryExecutionId, connectionId: id };
+    cancelledQueryExecutionRef.current = null;
+    setCancellingQuery(false);
     try {
       const queryPath = `/connections/${id}/query${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`;
-      const res = await API.post(queryPath, { query: queryToRun });
+      const res = await API.post(queryPath, { query: queryToRun, queryExecutionId });
 
       if (res.data.databaseChanged) {
         setQueryMsg(`Database changed to ${res.data.databaseChanged}`);
@@ -1831,7 +1885,7 @@ export default function ConnectionDashboard() {
         setQueryResults(data);
         if (data.length > 0) {
           setQueryColumns(Object.keys(data[0]));
-          setQueryMsg(`${data.length} rows returned — ${res.data.executionTime}ms${selectionSuffix}`);
+          setQueryMsg(`${data.length} rows returned${data.length === 250 ? ' — Want more? Use LIMIT.' : ''} — ${res.data.executionTime}ms${selectionSuffix}`);
         } else {
           setQueryColumns([]);
           setQueryMsg(`0 rows returned (No data in table) — ${res.data.executionTime}ms${selectionSuffix}`);
@@ -1849,19 +1903,49 @@ export default function ConnectionDashboard() {
         setUnreadAuditCount(prev => prev + 1);
       }
     } catch (err) {
-      setQueryError(
+      setQueryError(cancelledQueryExecutionRef.current === queryExecutionId ? 'Query cancelled.' : (
         err.response?.data?.error ||
         err.response?.data?.message ||
         err.message ||
         'Query failed!'
-      );
+      ));
       // The server says why it failed (reason) and what to do (hint), and may offer a fixed query
       const info = err.response?.data || {};
       if (info.reason || info.hint || info.suggestedQuery) {
         setQueryFix({ reason: info.reason || null, hint: info.hint || null, suggestedQuery: info.suggestedQuery || null, original: queryToRun, isSelection });
       }
     } finally {
+      if (activeQueryExecutionRef.current?.queryExecutionId === queryExecutionId) {
+        activeQueryExecutionRef.current = null;
+      }
+      cancelledQueryExecutionRef.current = null;
+      setCancellingQuery(false);
       setQueryLoading(false);
+    }
+  };
+
+  const cancelRunningQuery = async () => {
+    const activeExecution = activeQueryExecutionRef.current;
+    if (!activeExecution || cancellingQuery) return;
+    cancelledQueryExecutionRef.current = activeExecution.queryExecutionId;
+    setCancellingQuery(true);
+    try {
+      const response = await API.post(
+        `/connections/${activeExecution.connectionId}/query/cancel`,
+        { queryExecutionId: activeExecution.queryExecutionId }
+      );
+      if (activeQueryExecutionRef.current?.queryExecutionId !== activeExecution.queryExecutionId) return;
+      setQueryMsg(response.data.cancelled
+        ? 'Cancellation requested. Waiting for the database...'
+        : 'Query is no longer running or cannot be cancelled.');
+      if (!response.data.cancelled) {
+        cancelledQueryExecutionRef.current = null;
+        setCancellingQuery(false);
+      }
+    } catch (err) {
+      cancelledQueryExecutionRef.current = null;
+      setCancellingQuery(false);
+      setQueryError(err.response?.data?.message || err.message || 'Could not cancel the query.');
     }
   };
 
@@ -2303,12 +2387,11 @@ export default function ConnectionDashboard() {
     showToast(`Exported ${viewerRows.length} row${viewerRows.length === 1 ? '' : 's'} as ${format.toUpperCase()}`);
   };
 
-  // Ready-made "first 100 rows" query for a table, in the right dialect
+  // Ready-made preview query for a table, in the right dialect
   const buildPreviewQuery = (tableName) => {
-    if (dbType === 'mongodb') return `db.${tableName}.find({}).limit(100)`;
-    // ROWNUM also works on Oracle 11g
-    if (dbType === 'oracle') return `SELECT * FROM ${qTable(tableName)} WHERE ROWNUM <= 100`;
-    return `SELECT * FROM ${qTable(tableName)} LIMIT 100;`;
+    if (dbType === 'mongodb') return `db.${tableName}.find({}).limit(${TABLE_PREVIEW_ROW_LIMIT})`;
+    if (dbType === 'oracle') return `SELECT * FROM ${qTable(tableName)} WHERE ROWNUM <= ${TABLE_PREVIEW_ROW_LIMIT}`;
+    return `SELECT * FROM ${qTable(tableName)} LIMIT ${TABLE_PREVIEW_ROW_LIMIT};`;
   };
 
   // Shared pager: First / Prev / page numbers / Next / Last
@@ -2433,11 +2516,10 @@ export default function ConnectionDashboard() {
                                     }}
                                     className="text-xs font-bold px-2 py-1 bg-white border border-gray-300 rounded-lg text-gray-800 outline-none focus:border-teal-500 cursor-pointer shadow-3xs"
                                   >
-                                    <option value={10}>10 per page</option>
-                                    <option value={20}>20 per page</option>
-                                    <option value={30}>30 per page</option>
-                                    <option value={50}>50 per page</option>
                                     <option value={100}>100 per page</option>
+                                    <option value={250}>250 per page</option>
+                                    <option value={500}>500 per page</option>
+                                    <option value={1000}>1,000 per page</option>
                                   </select>
                                 </div>
 
@@ -2543,6 +2625,43 @@ export default function ConnectionDashboard() {
                               ))}
                             </tbody>
                           </table>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-3 px-5 py-3 border-t border-gray-200 bg-gray-50/90">
+                          <span className="text-xs text-gray-600 justify-self-center sm:justify-self-start">
+                            Showing <b>{(startResultIndex + 1).toLocaleString()}</b>–<b>{Math.min(startResultIndex + resultRowsPerPage, totalResultRows).toLocaleString()}</b> of <b>{totalResultRows.toLocaleString()}</b>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => startResultPageTransition(() => {
+                              setResultPage(prev => Math.min(prev + 1, totalResultPages));
+                            })}
+                            disabled={isResultPagePending || resultPage >= totalResultPages}
+                            aria-busy={isResultPagePending}
+                            className="min-w-[130px] justify-self-center px-3 py-1.5 border border-teal-700 bg-teal-700 text-white text-xs font-bold rounded-lg hover:bg-teal-800 disabled:opacity-60 disabled:cursor-not-allowed transition cursor-pointer"
+                          >
+                            {isResultPagePending ? (
+                              <span className="flex items-center justify-center gap-2">
+                                <svg className="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                  <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                                </svg>
+                                Loading...
+                              </span>
+                            ) : 'More 1,000 →'}
+                          </button>
+                          <div className="flex items-center justify-self-center sm:justify-self-end gap-2">
+                            <span className="text-xs font-bold text-gray-700 font-mono px-1">
+                              {resultPage} / {totalResultPages}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setResultPage(prev => Math.max(prev - 1, 1))}
+                              disabled={resultPage === 1}
+                              className="px-3 py-1.5 border border-gray-300 bg-white text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                            >
+                              ← Prev
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -4482,6 +4601,17 @@ export default function ConnectionDashboard() {
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
+                            {tableHasMore && (
+                              <button
+                                type="button"
+                                onClick={loadMoreTableData}
+                                disabled={tableLoading || tableMoreLoading}
+                                className="cd-btn-outline"
+                                title={`Fetch the next ${tableFetchSize.toLocaleString()} rows from the database`}
+                              >
+                                {tableMoreLoading ? 'Loading...' : `Load more (${tableFetchSize.toLocaleString()})`}
+                              </button>
+                            )}
                             <button type="button" onClick={() => fetchTableData(selectedTable)} className="cd-btn-outline" title="Reload rows from the database">
                               <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5" /></svg>
                               Refresh
@@ -4627,7 +4757,17 @@ export default function ConnectionDashboard() {
                                 }}
                                 className="h-9 px-2 border bg-white text-[12.5px] font-semibold text-slate-700"
                               >
-                                {[10, 20, 30, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
+                                {[10, 20, 30, 50, 100, 500, 1000].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
+                              </select>
+                            </label>
+                            <label className="cd-select-label">
+                              Load batch
+                              <select
+                                value={tableFetchSize}
+                                onChange={(e) => setTableFetchSize(Number(e.target.value))}
+                                className="h-9 px-2 border bg-white text-[12.5px] font-semibold text-slate-700"
+                              >
+                                {[250, 500, 1000].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
                               </select>
                             </label>
                           </div>
@@ -5090,14 +5230,32 @@ export default function ConnectionDashboard() {
                             )}
 
                             {/* Pagination Footer */}
-                            {viewerRows.length > 0 && (
+                            {(viewerRows.length > 0 || tableHasMore) && (
                               <div className="cd-table-footer">
-                                <span>
-                                  Showing <b>{((viewerPage - 1) * tableRowsPerPage + 1).toLocaleString()}</b>–<b>{Math.min(viewerPage * tableRowsPerPage, viewerRows.length).toLocaleString()}</b> of <b>{viewerRows.length.toLocaleString()}</b> rows
-                                  {viewerFilter && <span className="text-slate-400"> (filtered from {tableData.length.toLocaleString()})</span>}
-                                  <span className="hidden md:inline text-slate-400"> · Click a cell to copy it</span>
+                                <span className="flex-1">
+                                  {viewerRows.length > 0 ? (
+                                    <>
+                                      Showing <b>{((viewerPage - 1) * tableRowsPerPage + 1).toLocaleString()}</b>–<b>{Math.min(viewerPage * tableRowsPerPage, viewerRows.length).toLocaleString()}</b> of <b>{viewerRows.length.toLocaleString()}</b> rows
+                                      {viewerFilter && <span className="text-slate-400"> (filtered from {tableData.length.toLocaleString()})</span>}
+                                      <span className="hidden md:inline text-slate-400"> · Click a cell to copy it</span>
+                                    </>
+                                  ) : 'More rows are available from the database'}
                                 </span>
-                                {renderPager(viewerPage, viewerTotalPages, (p) => setTablePage(Math.min(Math.max(p, 1), viewerTotalPages)))}
+                                {tableHasMore && (
+                                  <div className="flex-1 flex justify-center">
+                                    <button
+                                      type="button"
+                                      onClick={loadMoreTableData}
+                                      disabled={tableLoading || tableMoreLoading}
+                                      className="cd-btn-outline !h-8 !px-3"
+                                    >
+                                      {tableMoreLoading ? 'Loading...' : `Load more (${tableFetchSize.toLocaleString()})`}
+                                    </button>
+                                  </div>
+                                )}
+                                <div className="flex-1 flex justify-end">
+                                  {viewerRows.length > 0 && renderPager(viewerPage, viewerTotalPages, (p) => setTablePage(Math.min(Math.max(p, 1), viewerTotalPages)))}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -5204,12 +5362,20 @@ export default function ConnectionDashboard() {
 
                         <span className="cd-qe-divider" />
 
-                        <button type="button" onClick={formatSQLQuery} title="Beautify / format SQL" className="cd-qe-tool">
+                        <button type="button" onClick={formatSQLQuery} disabled={dbType === 'mongodb'} title="Beautify / format SQL" className="cd-qe-tool disabled:opacity-50">
                           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="M4 6h16M4 12h10M4 18h13" />
                           </svg>
                           Beautify
                         </button>
+                        <SqlFindReplace
+                          query={query}
+                          setQuery={(value) => {
+                            setQuery(value);
+                            setShowSuggestions(false);
+                          }}
+                          textareaRef={textareaRef}
+                        />
                         {dbType !== 'mongodb' && (
                           <button
                             type="button"
@@ -5298,6 +5464,7 @@ export default function ConnectionDashboard() {
                               value={query}
                               onChange={e => handleEditorChange(e, textareaRef)}
                               onKeyDown={e => handleEditorKeyDown(e, textareaRef)}
+                              onPaste={e => handleEditorPaste(e, textareaRef)}
                               onScroll={handleScroll}
                               placeholder={
                                 dbType === 'mongodb'
@@ -5365,6 +5532,15 @@ export default function ConnectionDashboard() {
                                   </svg>
                                 )}
                                 {queryLoading ? 'Running...' : 'Run Query'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelRunningQuery}
+                                disabled={!queryLoading || cancellingQuery}
+                                title="Cancel the running query"
+                                className="cd-btn-outline !h-10 !border-rose-300 !text-rose-700 hover:!bg-rose-50 disabled:opacity-50"
+                              >
+                                {cancellingQuery ? 'Cancelling...' : 'Cancel'}
                               </button>
                               <button
                                 type="button"
@@ -5469,11 +5645,20 @@ export default function ConnectionDashboard() {
                               <button
                                 type="button"
                                 onClick={formatSQLQuery}
+                                disabled={dbType === 'mongodb'}
                                 title="Beautify / Format SQL (Clean layout)"
-                                className="px-2.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold rounded-lg transition flex items-center gap-1 shadow-3xs"
+                                className="px-2.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold rounded-lg transition flex items-center gap-1 shadow-3xs disabled:opacity-50"
                               >
                                 <span>🧹</span> Beautify
                               </button>
+                              <SqlFindReplace
+                                query={query}
+                                setQuery={(value) => {
+                                  setQuery(value);
+                                  setShowSuggestions(false);
+                                }}
+                                textareaRef={fullscreenTextareaRef}
+                              />
                               {dbType !== 'mongodb' && (
                                 <button
                                   type="button"
@@ -5514,6 +5699,15 @@ export default function ConnectionDashboard() {
                                 className="px-3 py-1.5 bg-[#0d9da4] hover:bg-[#0b8a90] text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 shadow-xs disabled:opacity-50"
                               >
                                 <span>▶</span> Run Query
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelRunningQuery}
+                                disabled={!queryLoading || cancellingQuery}
+                                title="Cancel the running query"
+                                className="px-3 py-1.5 border border-rose-300 text-rose-700 text-xs font-bold rounded-lg transition disabled:opacity-50"
+                              >
+                                {cancellingQuery ? 'Cancelling...' : 'Cancel'}
                               </button>
                               <span className="text-gray-300 select-none">|</span>
                               <button
@@ -5601,6 +5795,7 @@ export default function ConnectionDashboard() {
                                         setIsQueryMaximized(false);
                                       }
                                     }}
+                                    onPaste={e => handleEditorPaste(e, fullscreenTextareaRef)}
                                     onScroll={handleFullscreenScroll}
                                     placeholder="Write SQL query here — Ctrl+Enter to run, Ctrl+/ to comment/uncomment, Escape to minimize"
                                     className="sql-editor-textarea"

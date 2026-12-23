@@ -8,6 +8,7 @@ export default function ConnectionBackup() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { id } = useParams();
+  const isAdmin = user?.role === 'admin';
   const isDenied = user?.role !== 'admin' && user?.permissions && !user.permissions.backup;
 
   const [connectionName, setConnectionName] = useState('');
@@ -29,6 +30,9 @@ export default function ConnectionBackup() {
    const [importFile, setImportFile] = useState(null);
    const [importDbName, setImportDbName] = useState('');
    const [importLoading, setImportLoading] = useState(false);
+   const sftpConnectionId = localStorage.getItem(`sftpConnection:${id}`) || '';
+   const legacySftpDestinationId = sftpConnectionId ? '' : localStorage.getItem(`sftpDestination:${id}`) || '';
+   const hasSftpTarget = Boolean(sftpConnectionId || legacySftpDestinationId);
 
   useEffect(() => {
     if (isDenied) return;
@@ -251,7 +255,9 @@ export default function ConnectionBackup() {
     try {
       const res = await API.post(`/backup/download`, {
         connectionId: id,
-        selections
+        selections,
+        ...(sftpConnectionId ? { sftpConnectionId } : {}),
+        ...(legacySftpDestinationId ? { sftpDestinationId: legacySftpDestinationId } : {}),
       }, {
         responseType: 'blob',
       });
@@ -264,7 +270,14 @@ export default function ConnectionBackup() {
       link.click();
       link.remove();
       window.URL.revokeObjectURL(url);
-      setBackupMsg('Selected backup downloaded successfully!');
+      const uploadStatus = res.headers?.['x-sftp-upload-status'];
+      if (hasSftpTarget && uploadStatus === 'success') {
+        setBackupMsg('Backup downloaded and securely uploaded to SFTP.');
+      } else if (hasSftpTarget && uploadStatus === 'failed') {
+        setBackupMsg('Backup downloaded, but SFTP upload failed. Check destination settings and transfer history.');
+      } else {
+        setBackupMsg('Selected backup downloaded successfully!');
+      }
     } catch (err) {
       console.error(err);
       setBackupError('Backup of selected items failed!');
@@ -415,7 +428,7 @@ export default function ConnectionBackup() {
             <p className="text-xs text-gray-400 mt-1 leading-normal">
               {connection?.type === 'oracle'
                 ? 'Export selected table definitions and rows as SQL. Restore replaces only matching tables in this connection user schema. BLOB/BFILE or unsupported columns, standalone indexes, views, sequences, and PL/SQL objects are not included; use Oracle Data Pump for a full-fidelity backup.'
-                : 'Manage database dumps for this server connection. Select specific databases and tables/collections to download a custom backup file, or upload a script to restore tables.'}
+                : `Manage database dumps for this server connection. Select specific databases and tables/collections to download a custom backup file${isAdmin ? ', or restore a backup file' : ''}.`}
             </p>
           </div>
 
@@ -444,7 +457,7 @@ export default function ConnectionBackup() {
             >
               🎯 Export Backup
             </button>
-            <button
+            {isAdmin && <button
               onClick={() => setActiveTab('import')}
               className={`flex-1 pb-2.5 text-xs font-bold border-b-2 text-center transition flex items-center justify-center gap-1.5 ${
                 activeTab === 'import'
@@ -454,7 +467,7 @@ export default function ConnectionBackup() {
               style={activeTab === 'import' ? { borderColor: '#0d9da4' } : {}}
             >
               📥 Import Backup
-            </button>
+            </button>}
           </div>
 
           {/* Tab 1: Selective Backup */}
@@ -622,7 +635,7 @@ export default function ConnectionBackup() {
                     Generating Export Backup...
                   </>
                 ) : (
-                  '⬇ Download Export Backup'
+                  hasSftpTarget ? '⬇ Download Backup + Upload to SFTP' : '⬇ Download Export Backup'
                 )}
               </button>
             </div>
@@ -632,7 +645,7 @@ export default function ConnectionBackup() {
 
 
           {/* Tab 3: Import Backup */}
-          {activeTab === 'import' && (
+          {activeTab === 'import' && isAdmin && (
             <div className="bg-white rounded-xl border border-gray-250 p-6 shadow-xs flex flex-col gap-4">
               <div>
                 <h3 className="text-sm font-bold text-gray-900">Import Database Backup</h3>

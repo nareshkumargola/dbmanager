@@ -20,6 +20,7 @@ router.delete('/:id', protect, checkPermission('connections'), connectionControl
 router.get('/:id/objects', protect, checkPermission('query'), connectionController.getDatabaseObjects);
 router.get('/:id/table/:tableName', protect, checkPermission('query'), connectionController.getTableData);
 router.post('/:id/query', protect, checkPermission('query'), connectionController.runQuery);
+router.post('/:id/query/cancel', protect, checkPermission('query'), connectionController.cancelQuery);
 router.get('/:id/stats', protect, checkPermission('query'), connectionController.getDatabaseStats);
 router.get('/:id/databases', protect, checkPermission('query'), connectionController.getDatabases);
 router.get('/:id/size', protect, connectionController.getConnectionSize);

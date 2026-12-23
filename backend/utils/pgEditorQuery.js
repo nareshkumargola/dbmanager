@@ -5,7 +5,7 @@
 // gets "timeout exceeded when trying to connect". statement_timeout makes PostgreSQL itself stop
 // the query, so the connection always comes back.
 
-const QUERY_TIMEOUT_SECONDS = Math.max(5, Number(process.env.QUERY_TIMEOUT_SECONDS) || 60);
+const QUERY_TIMEOUT_SECONDS = Math.max(5, Number(process.env.QUERY_TIMEOUT_SECONDS) || 900);
 
 // How full the pool was, so the error can say "busy" instead of "server unreachable"
 const poolState = (pool) => ({
@@ -28,7 +28,14 @@ const toEditorResult = (result) => {
   return last?.rows || [];
 };
 
-const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SECONDS } = {}) => {
+const cancelPgQuery = (client) => {
+  const activeQuery = client.activeQuery;
+  if (!activeQuery) return false;
+  client.cancel(client, activeQuery);
+  return true;
+};
+
+const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SECONDS, onCancel } = {}) => {
   let client;
   try {
     client = await pool.connect();
@@ -41,7 +48,9 @@ const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SE
   let broken;
   try {
     await client.query(`SET statement_timeout = ${Math.round(timeoutSeconds * 1000)}`);
-    const result = await client.query(query);
+    const queryPromise = client.query(query);
+    onCancel?.(() => cancelPgQuery(client));
+    const result = await queryPromise;
     return toEditorResult(result);
   } catch (err) {
     err.timeoutSeconds = timeoutSeconds;
@@ -57,4 +66,4 @@ const runPgEditorQuery = async (pool, query, { timeoutSeconds = QUERY_TIMEOUT_SE
   }
 };
 
-module.exports = { runPgEditorQuery, toEditorResult, poolState, QUERY_TIMEOUT_SECONDS };
+module.exports = { runPgEditorQuery, toEditorResult, poolState, QUERY_TIMEOUT_SECONDS, cancelPgQuery };

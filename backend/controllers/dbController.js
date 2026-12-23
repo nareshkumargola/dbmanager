@@ -5,7 +5,18 @@ const Connection = require('../models/connectionModel');
 const { saveHistory } = require('./queryHistoryController');
 const { saveSlowQuery } = require('./slowQueryController');
 const { getConnection } = require('../connections/connectionManager');
+const {
+  registerQueryExecution,
+  cancelQueryExecution: cancelRegisteredQuery,
+} = require('../utils/queryExecutionRegistry');
 const pgCatalog = require('../utils/pgCatalog');
+const { cancelPgQuery } = require('../utils/pgEditorQuery');
+const {
+  buildTablePage,
+  parseTablePagination,
+  quoteMySqlIdentifier,
+  quoteSqlIdentifier,
+} = require('../utils/tablePagination');
 require('dotenv').config();
 
 const checkAccess = (connection, user) => {
@@ -27,20 +38,22 @@ exports.getMysqlTables = async (req, res) => {
 exports.getMysqlTableData = async (req, res) => {
   try {
     const { tableName } = req.params;
+    const { limit, offset } = parseTablePagination(req.query);
     const [tables] = await mysqlPool.execute('SHOW TABLES');
     const tableNames = tables.map(t => Object.values(t)[0]);
     if (!tableNames.includes(tableName)) {
       return res.status(400).json({ message: 'Table not found!' });
     }
     const [rows] = await mysqlPool.execute(
-      `SELECT * FROM \`${tableName}\` LIMIT 100`
+      `SELECT * FROM ${quoteMySqlIdentifier(tableName)} LIMIT ${limit + 1} OFFSET ${offset}`
     );
     const [columns] = await mysqlPool.execute(
-      `SHOW COLUMNS FROM \`${tableName}\``
+      `SHOW COLUMNS FROM ${quoteMySqlIdentifier(tableName)}`
     );
-    res.status(200).json({ success: true, rows, columns });
+    const page = buildTablePage(rows, limit, offset);
+    res.status(200).json({ success: true, ...page, columns });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
@@ -71,6 +84,7 @@ const sanitizeQuery = (sql) => {
 
 // ─── QUERY RUN + HISTORY SAVE ─────────────────────
 exports.runMysqlQuery = async (req, res) => {
+  let executionHandle;
   try {
     const { query: rawQuery } = req.body;
     const query = sanitizeQuery(rawQuery);
@@ -121,25 +135,26 @@ exports.runMysqlQuery = async (req, res) => {
         return res.status(403).json({ message: validation.error });
       }
 
-      const useDb = database || connectionDoc.database;
-      const { conn } = await getConnection(connectionDoc);
-      
-      if (useDb) {
-        const mysqlConn = await conn.getConnection();
-        try {
-          await mysqlConn.query(`USE \`${useDb}\``);
-          const [resRows] = await mysqlConn.query(query);
-          results = resRows;
-        } finally {
-          mysqlConn.release();
-        }
-      } else {
-        const [resRows] = await conn.query(query);
-        results = resRows;
-      }
-    } else {
-      const [resRows] = await mysqlPool.query(query);
+    }
+
+    const executionPool = connectionDoc
+      ? (await getConnection(connectionDoc)).conn
+      : mysqlPool;
+    const mysqlConn = await executionPool.getConnection();
+    try {
+      const useDb = database || connectionDoc?.database;
+      if (useDb) await mysqlConn.query(`USE \`${useDb}\``);
+      executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, connectionId);
+      const queryPromise = mysqlConn.query(query);
+      executionHandle?.setCancel(async () => {
+        if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
+        await executionPool.query(`KILL QUERY ${mysqlConn.threadId}`);
+        return true;
+      });
+      const [resRows] = await queryPromise;
       results = resRows;
+    } finally {
+      mysqlConn.release();
     }
 
     const executionTime = Date.now() - startTime;
@@ -219,6 +234,8 @@ exports.runMysqlQuery = async (req, res) => {
       console.error('History save error:', e.message);
     }
     res.status(500).json({ message: 'Query Error', error: err.message });
+  } finally {
+    executionHandle?.finish();
   }
 };
 
@@ -260,12 +277,14 @@ exports.getMongoCollections = async (req, res) => {
 exports.getMongoCollectionData = async (req, res) => {
   try {
     const { collectionName } = req.params;
-    const data = await mongoose.connection.db
+    const { limit, offset } = parseTablePagination(req.query);
+    const documents = await mongoose.connection.db
       .collection(collectionName)
-      .find({}).limit(100).toArray();
-    res.status(200).json({ success: true, data });
+      .find({}).sort({ _id: 1 }).skip(offset).limit(limit + 1).toArray();
+    const page = buildTablePage(documents, limit, offset);
+    res.status(200).json({ success: true, data: page.rows, pagination: page.pagination });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
@@ -321,6 +340,7 @@ exports.getPostgresTables = async (req, res) => {
 exports.getPostgresTableData = async (req, res) => {
   try {
     const { tableName } = req.params;
+    const { limit, offset } = parseTablePagination(req.query);
     const connectionId = req.query.connectionId;
     if (!connectionId) {
       return res.status(400).json({ message: 'Please specify connectionId!' });
@@ -343,17 +363,23 @@ exports.getPostgresTableData = async (req, res) => {
       FROM information_schema.columns
       WHERE table_name = $1 AND table_schema = 'public'
     `, [tableName]);
+    if (columnsResult.rows.length === 0) {
+      return res.status(404).json({ message: 'Table not found!' });
+    }
     
-    // Fetch data
-    const rowsResult = await conn.query(`SELECT * FROM "${tableName}" LIMIT 100`);
+    const rowsResult = await conn.query(
+      `SELECT * FROM ${quoteSqlIdentifier(tableName)} LIMIT $1 OFFSET $2`,
+      [limit + 1, offset]
+    );
+    const page = buildTablePage(rowsResult.rows, limit, offset);
     
     res.status(200).json({
       success: true,
-      rows: rowsResult.rows,
+      ...page,
       columns: columnsResult.rows
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
@@ -396,6 +422,7 @@ exports.getPostgresStats = async (req, res) => {
 };
 
 exports.runPostgresQuery = async (req, res) => {
+  let executionHandle;
   try {
     const { query } = req.body;
     const connectionId = req.query.connectionId;
@@ -428,7 +455,16 @@ exports.runPostgresQuery = async (req, res) => {
     // Execution time track karo
     const startTime = Date.now();
     
-    const result = await conn.query(query);
+    const client = await conn.connect();
+    let result;
+    try {
+      executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, connectionId);
+      const queryPromise = client.query(query);
+      executionHandle?.setCancel(() => cancelPgQuery(client));
+      result = await queryPromise;
+    } finally {
+      client.release();
+    }
     const executionTime = Date.now() - startTime;
     
     // Rows count karo
@@ -499,5 +535,17 @@ exports.runPostgresQuery = async (req, res) => {
       console.error('History save error:', e.message);
     }
     res.status(500).json({ message: 'Query Error', error: err.message });
+  } finally {
+    executionHandle?.finish();
+  }
+};
+
+exports.cancelQuery = async (req, res) => {
+  try {
+    const cancelled = await cancelRegisteredQuery(req.body.queryExecutionId, req.user.id);
+    return res.status(200).json({ cancelled });
+  } catch (err) {
+    console.error('Failed to cancel query:', err.message);
+    return res.status(500).json({ message: 'Could not cancel the running query.', error: err.message });
   }
 };

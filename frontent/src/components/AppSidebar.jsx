@@ -14,6 +14,7 @@ const MENU = [
     items: [
       { key: 'dashboard', label: 'Dashboard', tone: '#2563eb', to: '/dashboard', icon: <path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4v4h6V4zM4 20h6v-3H4z" /> },
       { key: 'connections', label: 'Connections', tone: '#0d9488', to: '/connections', count: true, icon: <><ellipse cx="12" cy="6" rx="7" ry="3" /><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" /></> },
+      { key: 'sftp', label: 'SFTP Manage', tone: '#0891b2', to: '/sftp', icon: <><path d="M4 7h16M4 12h16M4 17h16" /><circle cx="7" cy="7" r="1" fill="currentColor" /><circle cx="7" cy="12" r="1" fill="currentColor" /><circle cx="7" cy="17" r="1" fill="currentColor" /></> },
       { key: 'audit-logs', label: 'Audit Logs', tone: '#7c3aed', to: '/audit-logs', icon: <><rect x="5" y="3" width="14" height="18" rx="2.5" /><path d="M9 8h6M9 12h6M9 16h4" /></> },
     ],
   },
@@ -38,6 +39,7 @@ const MENU = [
 const activeKeyFor = (pathname, search) => {
   if (pathname === '/dashboard') return 'dashboard';
   if (pathname === '/audit-logs') return 'audit-logs';
+  if (pathname.startsWith('/sftp')) return 'sftp';
   if (pathname === '/system-users') return 'users';
   if (pathname.startsWith('/connections')) return 'connections';
   if (pathname.startsWith('/permissions')) return 'permissions';

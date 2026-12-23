@@ -65,7 +65,7 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json());
+app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || "10mb" }));
 app.use(cookieParser());
 
 // Rate limiting — High capacity limit (20,000 requests per 15m) to prevent blocking active polling & query dashboards
@@ -112,6 +112,7 @@ const auditLogRoutes = require("./routes/auditLogRoutes");
 const savedQueryRoutes = require("./routes/savedQueryRoutes");
 const tabSessionRoutes = require("./routes/tabSession.routes");
 const agentRoutes = require("./routes/agentRoutes");
+const sftpRoutes = require("./routes/sftpRoutes");
 
 app.use("/api/auth", authRoutes);
 app.use("/api/connections", connectionRoutes);
@@ -125,6 +126,7 @@ app.use("/api/db", dbRoutes);
 app.use("/api/audit-logs", auditLogRoutes);
 app.use("/api/user-tabs", tabSessionRoutes);
 app.use("/api/agents", agentRoutes);
+app.use("/api/sftp", sftpRoutes);
 
 // Global error handler
 app.use((err, req, res, next) => {
@@ -138,6 +140,9 @@ const {
 const {
   startBackgroundHealthMonitor,
 } = require("./services/healthMonitoringService");
+const {
+  startScheduledBackupWorker,
+} = require("./services/sftpBackupScheduler");
 
 const PORT = process.env.PORT || 5001;
 server.listen(PORT, async () => {
@@ -149,4 +154,7 @@ server.listen(PORT, async () => {
 
   // Start background database health monitor
   startBackgroundHealthMonitor(io);
+
+  // Persistent SFTP database backup schedules
+  startScheduledBackupWorker();
 });

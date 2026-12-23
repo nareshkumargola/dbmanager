@@ -469,17 +469,41 @@ html.dark .cd-tree-item.is-active .cd-tree-icon { color: #fff; }
 .cd-qe-tab.is-active .cd-qe-tab-btn { opacity: 1; }
 .cd-qe-tab-btn:hover { color: #0f172a; background: rgba(15, 23, 42, 0.07); }
 .cd-qe-icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
   display: grid;
   place-items: center;
+  padding: 0;
   border-radius: 9px;
   color: #64748b;
-  border: 1px dashed #cbd5e1;
-  transition: color 0.2s, border-color 0.2s, background 0.2s;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: color 0.2s, border-color 0.2s, background 0.2s, box-shadow 0.2s, transform 0.2s;
   cursor: pointer;
 }
-.cd-qe-icon-btn:hover { color: var(--cd-accent-dark); border-color: var(--cd-accent); background: var(--cd-accent-soft); }
+.cd-qe-icon-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.cd-qe-icon-btn:hover {
+  color: var(--cd-accent-dark);
+  border-color: var(--cd-accent);
+  background: var(--cd-accent-soft);
+  box-shadow: 0 4px 10px -6px rgba(13, 148, 136, 0.55);
+  transform: translateY(-1px);
+}
+.cd-qe-icon-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.cd-qe-icon-btn:focus-visible {
+  outline: 2px solid var(--cd-accent);
+  outline-offset: 2px;
+}
 
 .cd-qe-tool {
   display: inline-flex;

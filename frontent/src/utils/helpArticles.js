@@ -511,13 +511,17 @@ export const HELP_ARTICLES = [
       '**PostgreSQL**: exports and restores .sql files, and can create the target database.',
       '**MongoDB**: exports and restores .json files. Restoring **empties each collection first**.',
       '**Oracle**: exports the chosen tables of the connected schema as .sql. Restoring drops and recreates only the tables in the file.',
-      'Uploads must be .sql or .json files, up to 50 MB.',
+      'Manual restore uploads accept .sql or .json files up to 50 MB.',
+      'To keep an off-site copy, choose an **active SFTP destination** before exporting. The backup still downloads locally and is also uploaded over SSH.',
+      'Admins can also create daily, weekly or monthly database backup schedules in **SFTP Manage → Backup Schedules**. Scheduled runs upload to the selected SFTP connection and appear in the run history.',
+      'Admins configure destinations and are the only users who can restore backups. Other users need the **Backup & Restore** permission and access to that connection to upload; they cannot see saved SFTP credentials.',
     ],
     tips: [
       { warn: true, text: 'A restore replaces data. Take a fresh backup of the target first.' },
+      { warn: true, text: 'Verify the SFTP server SHA-256 host-key fingerprint with its administrator before saving a destination. A restore from SFTP is admin-only and limited to 50 MB.' },
       { text: 'Oracle backups leave out BLOB/BFILE columns, standalone indexes, views, sequences and PL/SQL. Use Oracle Data Pump for a full copy.' },
     ],
-    tags: ['backup', 'restore', 'export', 'sql', 'json', 'oracle', 'data pump'],
+    tags: ['backup', 'restore', 'export', 'sftp', 'ssh', 'off-site', 'sql', 'json', 'oracle', 'data pump'],
   },
 
   // ---------- Audit logs ----------

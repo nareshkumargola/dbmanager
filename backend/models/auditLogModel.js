@@ -52,7 +52,15 @@ const auditLogSchema = new mongoose.Schema({
       'AGENT_INVITE',
       'AGENT_JOINED',
       'AGENT_REVOKED',
-      'AGENT_DELETED'
+      'AGENT_DELETED',
+      'SFTP_DESTINATION_CREATE',
+      'SFTP_DESTINATION_UPDATE',
+      'SFTP_DESTINATION_ENABLE',
+      'SFTP_DESTINATION_DISABLE',
+      'SFTP_BACKUP_UPLOAD',
+      'SFTP_BACKUP_UPLOAD_FAILED',
+      'SFTP_BACKUP_RESTORE',
+      'SFTP_BACKUP_RESTORE_FAILED'
     ],
     required: true,
   },

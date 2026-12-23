@@ -14,6 +14,15 @@ const pgCatalog = require('../utils/pgCatalog');
 const mongoCatalog = require('../utils/mongoCatalog');
 const oracleCatalog = require('../utils/oracleCatalog');
 const { getStatsTrends, recordStatsSnapshot } = require('../utils/databaseStatsHistory');
+const { parseMongoSqlWhere } = require('../utils/mongoSqlWhere');
+const { registerQueryExecution, cancelQueryExecution } = require('../utils/queryExecutionRegistry');
+const {
+  buildTablePage,
+  parseTablePagination,
+  quoteMySqlIdentifier,
+  quoteQualifiedSqlIdentifier,
+} = require('../utils/tablePagination');
+const TABLE_PREVIEW_ROW_LIMIT = 1000;
 
 const getObjectCounts = async (conn, type, database) => {
   const counts = { totalTables: 0, views: 0, procedures: 0, functions: 0, triggers: 0, indexes: 0, constraints: 0 };
@@ -889,6 +898,7 @@ exports.getDatabaseObjects = async (req, res) => {
 exports.getTableData = async (req, res) => {
   try {
     const { id, tableName } = req.params;
+    const { limit, offset } = parseTablePagination(req.query);
     const connection = await Connection.findById(id);
 
     if (!connection) {
@@ -901,7 +911,7 @@ exports.getTableData = async (req, res) => {
 
     const database = req.query.database || connection.database;
     const { conn, type } = await getConnection(connection, database);
-    let rows = [], columns = [];
+    let rows = [], columns = [], pagination;
 
     if (type === 'mysql') {
       if (!database) {
@@ -909,44 +919,65 @@ exports.getTableData = async (req, res) => {
       }
 
       const [tableRows] = await conn.execute(
-        `SELECT * FROM \`${database}\`.\`${tableName}\` LIMIT 100`
+        `SELECT * FROM ${quoteMySqlIdentifier(database)}.${quoteMySqlIdentifier(tableName)} LIMIT ${limit + 1} OFFSET ${offset}`
       );
       const [cols] = await conn.execute(
-        `SHOW COLUMNS FROM \`${database}\`.\`${tableName}\``
+        `SHOW COLUMNS FROM ${quoteMySqlIdentifier(database)}.${quoteMySqlIdentifier(tableName)}`
       );
-      rows = tableRows;
+      const page = buildTablePage(tableRows, limit, offset);
+      rows = page.rows;
+      pagination = page.pagination;
       columns = cols;
     }
 
     else if (type === 'postgresql') {
-      const formattedTable = tableName.includes('.') 
-        ? tableName.split('.').map(part => `"${part.replace(/"/g, '')}"`).join('.') 
-        : `"${tableName.replace(/"/g, '')}"`;
+      const formattedTable = quoteQualifiedSqlIdentifier(tableName);
 
       const result = await conn.query(
-        `SELECT * FROM ${formattedTable} LIMIT 100`
+        `SELECT * FROM ${formattedTable} LIMIT $1 OFFSET $2`,
+        [limit + 1, offset]
       );
-      rows = result.rows;
+      const page = buildTablePage(result.rows, limit, offset);
+      rows = page.rows;
+      pagination = page.pagination;
       columns = result.fields.map(f => ({ Field: f.name, Type: f.dataTypeID }));
     }
 
     else if (type === 'mongodb') {
       const db = conn.db(database || connection.database || 'test');
-      rows = await db.collection(tableName).find({}).limit(100).toArray();
+      const tableRows = await db.collection(tableName).find({}).sort({ _id: 1 }).skip(offset).limit(limit + 1).toArray();
+      const page = buildTablePage(tableRows, limit, offset);
+      rows = page.rows;
+      pagination = page.pagination;
     }
 
     else if (type === 'oracle') {
-      // ROWNUM works on 11g as well; quotes in the name are doubled so it stays one identifier
+      const formattedTable = quoteQualifiedSqlIdentifier(tableName);
+      const endRow = offset + limit + 1;
       const r = await conn.execute(
-        `SELECT * FROM "${String(tableName).replace(/"/g, '""')}" WHERE ROWNUM <= 100`
+        `SELECT * FROM (
+          SELECT page_source.*, ROWNUM AS "__DBM_PAGE_ROWNUM"
+          FROM (SELECT * FROM ${formattedTable}) page_source
+          WHERE ROWNUM <= :endRow
+        )
+        WHERE "__DBM_PAGE_ROWNUM" > :offset`,
+        { endRow, offset }
       );
-      rows = r.rows;
-      columns = r.metaData ? r.metaData.map(col => ({ Field: col.name, Type: 'OracleType' })) : [];
+      const rowNumberColumn = '__DBM_PAGE_ROWNUM';
+      const page = buildTablePage(r.rows || [], limit, offset);
+      rows = page.rows.map(({ [rowNumberColumn]: _rowNumber, ...row }) => row);
+      columns = r.metaData
+        ? r.metaData
+          .filter(col => col.name !== rowNumberColumn)
+          .map(col => ({ Field: col.name, Type: 'OracleType' }))
+        : [];
+      res.status(200).json({ success: true, type, rows, columns, pagination: page.pagination });
+      return;
     }
 
-    res.status(200).json({ success: true, type, rows, columns });
+    res.status(200).json({ success: true, type, rows, columns, pagination });
   } catch (err) {
-    res.status(500).json({ message: 'Error', error: err.message });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error', error: err.message });
   }
 };
 
@@ -969,6 +1000,7 @@ const sanitizeQuery = (sql) => {
 
 // ─── QUERY RUN KARO ───────────────────────────────
 exports.runQuery = async (req, res) => {
+  let executionHandle;
   try {
     const { id } = req.params;
     const { query: rawQuery } = req.body;
@@ -1020,6 +1052,7 @@ exports.runQuery = async (req, res) => {
     }
 
     const { conn, type } = await getConnection(connection, database);
+    executionHandle = registerQueryExecution(req.body.queryExecutionId, req.user.id, id);
     const startTime = Date.now();
     let results = [];
 
@@ -1030,28 +1063,37 @@ exports.runQuery = async (req, res) => {
       (upperQuery.includes('DROP') && upperQuery.includes('PROCEDURE'));
 
     if (type === 'mysql') {
-      if (database) {
-        const mysqlConn = await conn.getConnection();
-        try {
-          await mysqlConn.query(`USE \`${database}\``);
-          const [rows] = await mysqlConn.query(query);
-          results = rows;
-        } finally {
-          mysqlConn.release();
-        }
-      } else {
-        const [rows] = await conn.execute(query);
+      const mysqlConn = await conn.getConnection();
+      try {
+        if (database) await mysqlConn.query(`USE \`${database}\``);
+        const queryPromise = mysqlConn.query(query);
+        executionHandle?.setCancel(async () => {
+          if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
+          await conn.query(`KILL QUERY ${mysqlConn.threadId}`);
+          return true;
+        });
+        const [rows] = await queryPromise;
         results = rows;
+      } finally {
+        mysqlConn.release();
       }
     }
 
     else if (type === 'postgresql') {
       // With a time limit, so one heavy query cannot keep a shared connection busy
-      results = await runPgEditorQuery(conn, query);
+      results = await runPgEditorQuery(conn, query, {
+        onCancel: (cancel) => executionHandle?.setCancel(cancel),
+      });
     }
 
     else if (type === 'mongodb') {
       const mongoDb = conn.db(database || connection.database || 'test');
+      const mongoAbortController = new AbortController();
+      executionHandle?.setCancel(() => {
+        mongoAbortController.abort(new Error('Query cancelled by user.'));
+        return true;
+      });
+      const mongoOptions = { signal: mongoAbortController.signal };
       const clean = query.replace(/;+\s*$/, '').trim();
       const upper = clean.toUpperCase();
 
@@ -1075,7 +1117,7 @@ exports.runQuery = async (req, res) => {
       };
 
       if (upper === 'SHOW TABLES' || upper === 'SHOW COLLECTIONS') {
-        const collections = await mongoDb.listCollections().toArray();
+        const collections = await mongoDb.listCollections({}, mongoOptions).toArray();
         results = collections.map(c => ({ collection_name: c.name, type: c.type || 'collection' }));
       } else if (upper.startsWith('SELECT')) {
         const fromMatch = clean.match(/FROM\s+[`"']?([a-zA-Z0-9_-]+)[`"']?/i);
@@ -1083,34 +1125,31 @@ exports.runQuery = async (req, res) => {
           throw new Error("MongoDB SQL syntax error: Missing 'FROM <collection_name>'. Example: SELECT * FROM users;");
         }
         const collectionName = fromMatch[1];
-        let limit = 100;
+        let limit = TABLE_PREVIEW_ROW_LIMIT;
         const limitMatch = clean.match(/LIMIT\s+(\d+)/i);
         if (limitMatch) limit = parseInt(limitMatch[1], 10);
 
         let filter = {};
-        const whereMatch = clean.match(/WHERE\s+([\s\S]+?)(?:\s+LIMIT|\s*$)/i);
+        const whereMatch = clean.match(/\bWHERE\s+([\s\S]+?)(?=\s+(?:ORDER\s+BY|GROUP\s+BY|HAVING|LIMIT|OFFSET)\b|$)/i);
         if (whereMatch) {
-          const whereClause = whereMatch[1].trim();
-          const eqMatch = whereClause.match(/^([a-zA-Z0-9_.]+)\s*=\s*['"]?([^'"]+)['"]?$/);
-          if (eqMatch) {
-            let val = eqMatch[2];
-            if (!isNaN(val)) val = Number(val);
-            else if (val.toLowerCase() === 'true') val = true;
-            else if (val.toLowerCase() === 'false') val = false;
-            filter = { [eqMatch[1]]: val };
-          } else if (whereClause.startsWith('{') && whereClause.endsWith('}')) {
-            try { filter = JSON.parse(whereClause); } catch (e) {}
+          try {
+            filter = parseMongoSqlWhere(whereMatch[1]);
+          } catch (whereError) {
+            return res.status(400).json({ message: `Invalid MongoDB WHERE condition: ${whereError.message}` });
           }
         }
 
-        const docs = await mongoDb.collection(collectionName).find(filter).limit(limit).toArray();
+        const docs = limit === 0 ? [] : await mongoDb.collection(collectionName).find(filter, mongoOptions).limit(limit).toArray();
         results = docs.map(doc => sanitizeMongoDoc(doc));
       } else {
-        const shellMatch = clean.match(/^db\.(?:getCollection\(['"]([^'"]+)['"]\)|([a-zA-Z0-9_-]+))\.(find|findOne|countDocuments|count|aggregate|insertOne|insertMany|updateOne|updateMany|deleteOne|deleteMany)\(([\s\S]*)\)$/);
+        const shellMatch = clean.match(/^db\.(?:getCollection\(['"]([^'"]+)['"]\)|([a-zA-Z0-9_-]+))\.(find|findOne|countDocuments|count|aggregate|insertOne|insertMany|updateOne|updateMany|deleteOne|deleteMany)\(([\s\S]*?)\)(?:\.limit\((\d+)\))?$/);
         if (shellMatch) {
           const collectionName = shellMatch[1] || shellMatch[2];
           const method = shellMatch[3];
           const argsStr = shellMatch[4].trim();
+          const queryLimit = shellMatch[5] === undefined
+            ? TABLE_PREVIEW_ROW_LIMIT
+            : Math.min(Number(shellMatch[5]), TABLE_PREVIEW_ROW_LIMIT);
 
           let args = [];
           if (argsStr) {
@@ -1127,29 +1166,36 @@ exports.runQuery = async (req, res) => {
           }
 
           if (method === 'find') {
-            const docs = await mongoDb.collection(collectionName).find(args[0] || {}).limit(100).toArray();
+            const docs = queryLimit === 0
+              ? []
+              : await mongoDb.collection(collectionName).find(args[0] || {}, mongoOptions).limit(queryLimit).toArray();
             results = docs.map(doc => sanitizeMongoDoc(doc));
           } else if (method === 'findOne') {
-            const doc = await mongoDb.collection(collectionName).findOne(args[0] || {});
+            const doc = await mongoDb.collection(collectionName).findOne(args[0] || {}, mongoOptions);
             results = doc ? [sanitizeMongoDoc(doc)] : [];
           } else if (method === 'count' || method === 'countDocuments') {
-            const count = await mongoDb.collection(collectionName).countDocuments(args[0] || {});
+            const count = await mongoDb.collection(collectionName).countDocuments(args[0] || {}, mongoOptions);
             results = [{ total_count: count }];
           } else if (method === 'aggregate') {
-            const docs = await mongoDb.collection(collectionName).aggregate(args[0] || []).toArray();
+            const docs = queryLimit === 0
+              ? []
+              : await mongoDb.collection(collectionName).aggregate(args[0] || [], mongoOptions).limit(queryLimit).toArray();
             results = docs.map(doc => sanitizeMongoDoc(doc));
           } else {
-            const writeResult = await mongoDb.collection(collectionName)[method](...args);
+            const optionsIndex = method.startsWith('update') ? 2 : 1;
+            const writeArgs = [...args];
+            writeArgs[optionsIndex] = { ...(writeArgs[optionsIndex] || {}), ...mongoOptions };
+            const writeResult = await mongoDb.collection(collectionName)[method](...writeArgs);
             results = { affectedRows: writeResult.modifiedCount || writeResult.deletedCount || (writeResult.insertedId || writeResult.insertedCount ? 1 : 0), result: writeResult };
           }
         } else if (clean.startsWith('{') && clean.endsWith('}')) {
           const filter = JSON.parse(clean);
-          const collections = await mongoDb.listCollections().toArray();
+          const collections = await mongoDb.listCollections({}, mongoOptions).toArray();
           const targetCollection = collections[0]?.name || 'users';
-          const docs = await mongoDb.collection(targetCollection).find(filter).limit(100).toArray();
+          const docs = await mongoDb.collection(targetCollection).find(filter, mongoOptions).limit(TABLE_PREVIEW_ROW_LIMIT).toArray();
           results = docs.map(doc => sanitizeMongoDoc(doc));
         } else {
-          const docs = await mongoDb.collection(clean).find({}).limit(100).toArray();
+          const docs = await mongoDb.collection(clean).find({}, mongoOptions).limit(TABLE_PREVIEW_ROW_LIMIT).toArray();
           results = docs.map(doc => sanitizeMongoDoc(doc));
         }
       }
@@ -1165,7 +1211,12 @@ exports.runQuery = async (req, res) => {
       let lastResult;
 
       for (const statement of statements) {
-        lastResult = await conn.execute(statement, [], { autoCommit: true });
+        const executePromise = conn.execute(statement, [], { autoCommit: true });
+        executionHandle?.setCancel(async () => {
+          await conn.break();
+          return true;
+        });
+        lastResult = await executePromise;
         totalRowsAffected += lastResult.rowsAffected || 0;
       }
 
@@ -1301,6 +1352,28 @@ exports.runQuery = async (req, res) => {
         ? { hint: suggestion.hint, suggestedQuery: suggestion.suggestedQuery }
         : described.hint ? { hint: described.hint } : {}),
     });
+  } finally {
+    executionHandle?.finish();
+  }
+};
+
+exports.cancelQuery = async (req, res) => {
+  try {
+    const connection = await Connection.findById(req.params.id);
+    if (!connection) return res.status(404).json({ message: 'Connection not found!' });
+    if (!checkAccess(connection, req.user)) {
+      return res.status(403).json({ message: 'You do not have access to this connection!' });
+    }
+
+    const cancelled = await cancelQueryExecution(
+      req.body.queryExecutionId,
+      req.user.id,
+      req.params.id
+    );
+    return res.status(200).json({ cancelled });
+  } catch (err) {
+    console.error('Failed to cancel query:', err.message);
+    return res.status(500).json({ message: 'Could not cancel the running query.', error: err.message });
   }
 };
 

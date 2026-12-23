@@ -5,6 +5,9 @@ services:
     container_name: dbmanager-api
     image: ashish2429/dbmanager-backend:1.0
     restart: unless-stopped
+    environment:
+      QUERY_TIMEOUT_SECONDS: ${QUERY_TIMEOUT_SECONDS:-900}
+      JSON_BODY_LIMIT: ${JSON_BODY_LIMIT:-10mb}
     ports:
       - "5001:5001"
     networks:
