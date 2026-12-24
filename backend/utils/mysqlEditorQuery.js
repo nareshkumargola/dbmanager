@@ -1,4 +1,4 @@
-const MAX_RESULT_ROWS = 100;
+const MAX_RESULT_ROWS = 1000;
 const FETCH_RESULT_ROWS = MAX_RESULT_ROWS + 1;
 
 const addDefaultRowLimit = (query) => {

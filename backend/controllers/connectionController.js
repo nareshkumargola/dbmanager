@@ -14,7 +14,11 @@ const pgCatalog = require('../utils/pgCatalog');
 const mongoCatalog = require('../utils/mongoCatalog');
 const oracleCatalog = require('../utils/oracleCatalog');
 const { getStatsTrends, recordStatsSnapshot } = require('../utils/databaseStatsHistory');
-const { addDefaultRowLimit: addMysqlDefaultRowLimit, limitEditorResults } = require('../utils/mysqlEditorQuery');
+const {
+  addDefaultRowLimit: addMysqlDefaultRowLimit,
+  limitEditorResults,
+  MAX_RESULT_ROWS,
+} = require('../utils/mysqlEditorQuery');
 const { registerQueryExecution } = require('../utils/queryExecutionRegistry');
 const {
   buildTablePage,
@@ -1236,6 +1240,13 @@ exports.runQuery = async (req, res) => {
         }
         return clone;
       };
+      const sanitizeMongoRows = (docs, checkForMore = true) => {
+        if (checkForMore && docs.length > MAX_RESULT_ROWS) {
+          resultsTruncated = true;
+          docs = docs.slice(0, MAX_RESULT_ROWS);
+        }
+        return docs.map(doc => sanitizeMongoDoc(doc));
+      };
 
       if (upper === 'SHOW TABLES' || upper === 'SHOW COLLECTIONS') {
         const collections = await mongoDb.listCollections().toArray();
@@ -1246,7 +1257,7 @@ exports.runQuery = async (req, res) => {
           throw new Error("MongoDB SQL syntax error: Missing 'FROM <collection_name>'. Example: SELECT * FROM users;");
         }
         const collectionName = fromMatch[1];
-        let limit = 100;
+        let limit = MAX_RESULT_ROWS + 1;
         const limitMatch = clean.match(/LIMIT\s+(\d+)/i);
         const explicitLimit = Boolean(limitMatch);
         if (limitMatch) limit = parseInt(limitMatch[1], 10);
@@ -1268,13 +1279,15 @@ exports.runQuery = async (req, res) => {
         }
 
         const docs = await mongoDb.collection(collectionName).find(filter, mongoReadOptions).limit(limit).toArray();
-        results = docs.map(doc => sanitizeMongoDoc(doc));
+        results = sanitizeMongoRows(docs, !explicitLimit);
       } else {
-        const shellMatch = clean.match(/^db\.(?:getCollection\(['"]([^'"]+)['"]\)|([a-zA-Z0-9_-]+))\.(find|findOne|countDocuments|count|aggregate|insertOne|insertMany|updateOne|updateMany|deleteOne|deleteMany)\(([\s\S]*)\)$/);
+        const shellMatch = clean.match(/^db\.(?:getCollection\(['"]([^'"]+)['"]\)|([a-zA-Z0-9_-]+))\.(find|findOne|countDocuments|count|aggregate|insertOne|insertMany|updateOne|updateMany|deleteOne|deleteMany)\(([\s\S]*?)\)(?:\.limit\((\d+)\))?$/);
         if (shellMatch) {
           const collectionName = shellMatch[1] || shellMatch[2];
           const method = shellMatch[3];
           const argsStr = shellMatch[4].trim();
+          const shellLimit = shellMatch[5] ? parseInt(shellMatch[5], 10) : null;
+          const hasShellLimit = shellLimit !== null && shellLimit > 0;
 
           let args = [];
           if (argsStr) {
@@ -1291,8 +1304,11 @@ exports.runQuery = async (req, res) => {
           }
 
           if (method === 'find') {
-            const docs = await mongoDb.collection(collectionName).find(args[0] || {}, mongoReadOptions).limit(100).toArray();
-            results = docs.map(doc => sanitizeMongoDoc(doc));
+            const docs = await mongoDb.collection(collectionName)
+              .find(args[0] || {}, mongoReadOptions)
+              .limit(hasShellLimit ? shellLimit : MAX_RESULT_ROWS + 1)
+              .toArray();
+            results = sanitizeMongoRows(docs, !hasShellLimit);
           } else if (method === 'findOne') {
             const doc = await mongoDb.collection(collectionName).findOne(args[0] || {}, mongoReadOptions);
             results = doc ? [sanitizeMongoDoc(doc)] : [];
@@ -1300,8 +1316,14 @@ exports.runQuery = async (req, res) => {
             const count = await mongoDb.collection(collectionName).countDocuments(args[0] || {}, mongoReadOptions);
             results = [{ total_count: count }];
           } else if (method === 'aggregate') {
-            const docs = await mongoDb.collection(collectionName).aggregate(args[0] || [], mongoReadOptions).toArray();
-            results = docs.map(doc => sanitizeMongoDoc(doc));
+            const pipeline = args[0] || [];
+            const hasExplicitLimit = Array.isArray(pipeline)
+              && pipeline.some(stage => stage && Object.prototype.hasOwnProperty.call(stage, '$limit'));
+            const boundedPipeline = hasExplicitLimit
+              ? pipeline
+              : (Array.isArray(pipeline) ? [...pipeline, { $limit: MAX_RESULT_ROWS + 1 }] : pipeline);
+            const docs = await mongoDb.collection(collectionName).aggregate(boundedPipeline, mongoReadOptions).toArray();
+            results = sanitizeMongoRows(docs, !hasExplicitLimit);
           } else {
             const writeResult = await mongoDb.collection(collectionName)[method](...args);
             results = { affectedRows: writeResult.modifiedCount || writeResult.deletedCount || (writeResult.insertedId || writeResult.insertedCount ? 1 : 0), result: writeResult };
@@ -1310,11 +1332,11 @@ exports.runQuery = async (req, res) => {
           const filter = JSON.parse(clean);
           const collections = await mongoDb.listCollections({}, mongoReadOptions).toArray();
           const targetCollection = collections[0]?.name || 'users';
-          const docs = await mongoDb.collection(targetCollection).find(filter, mongoReadOptions).limit(100).toArray();
-          results = docs.map(doc => sanitizeMongoDoc(doc));
+          const docs = await mongoDb.collection(targetCollection).find(filter, mongoReadOptions).limit(MAX_RESULT_ROWS + 1).toArray();
+          results = sanitizeMongoRows(docs);
         } else {
-          const docs = await mongoDb.collection(clean).find({}, mongoReadOptions).limit(100).toArray();
-          results = docs.map(doc => sanitizeMongoDoc(doc));
+          const docs = await mongoDb.collection(clean).find({}, mongoReadOptions).limit(MAX_RESULT_ROWS + 1).toArray();
+          results = sanitizeMongoRows(docs);
         }
       }
     }
@@ -1329,7 +1351,7 @@ exports.runQuery = async (req, res) => {
       let lastResult;
       const readQuery = /^(SELECT|WITH)\b/i.test(query.trim());
       const hasExplicitLimit = /\b(?:FETCH\s+(?:FIRST|NEXT)|ROWNUM)\b/i.test(query);
-      const maxRows = readQuery ? (hasExplicitLimit ? TABLE_PREVIEW_ROW_LIMIT + 1 : MAX_RESULT_ROWS + 1) : undefined;
+      const maxRows = readQuery && !hasExplicitLimit ? MAX_RESULT_ROWS + 1 : undefined;
       const previousCallTimeout = conn.callTimeout;
       conn.callTimeout = DATABASE_QUERY_TIMEOUT_MS;
 
@@ -1350,12 +1372,9 @@ exports.runQuery = async (req, res) => {
       }
 
       results = lastResult?.rows || { success: true, rowsAffected: totalRowsAffected };
-      if (Array.isArray(results)) {
-        const rowLimit = hasExplicitLimit ? TABLE_PREVIEW_ROW_LIMIT : MAX_RESULT_ROWS;
-        if (results.length > rowLimit) {
-          resultsTruncated = true;
-          results = results.slice(0, rowLimit);
-        }
+      if (Array.isArray(results) && readQuery && !hasExplicitLimit && results.length > MAX_RESULT_ROWS) {
+        resultsTruncated = true;
+        results = results.slice(0, MAX_RESULT_ROWS);
       }
       if (!lastResult?.rows) {
         results.affectedRows = totalRowsAffected;

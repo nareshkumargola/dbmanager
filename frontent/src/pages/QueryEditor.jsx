@@ -8,7 +8,14 @@ import EditorThemeMenu from '../components/EditorThemeMenu';
 import CopyButtonContent from '../components/CopyButtonContent';
 import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
-import { executeQueryJob, isBackgroundQuery } from '../utils/queryJobs';
+import {
+  cancelQueryExecution,
+  cancelQueryJob,
+  createQueryExecutionId,
+  executeQueryJob,
+  isBackgroundQuery,
+  isQueryCancellationError,
+} from '../utils/queryJobs';
 import './ConnectionDashboard.css';
 import './QueryEditor.css';
 import EngineIcon from '../components/EngineIcon';
@@ -168,6 +175,10 @@ function QueryEditorContent({ user, location }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
+  const activeQueriesRef = useRef(new Map());
+  const [activeQueryCount, setActiveQueryCount] = useState(0);
+  const [activeQueriesReady, setActiveQueriesReady] = useState(false);
+  const [isCancellingQuery, setIsCancellingQuery] = useState(false);
   const textareaRef = useRef(null);
   const highlightRef = useRef(null);
   const lineCounterRef = useRef(null);
@@ -440,6 +451,50 @@ function QueryEditorContent({ user, location }) {
     document.body.removeChild(link);
   };
 
+  const trackActiveQuery = (executionId, updates = {}) => {
+    const activeQuery = activeQueriesRef.current.get(executionId) || {};
+    activeQueriesRef.current.set(executionId, { ...activeQuery, ...updates, executionId });
+    setActiveQueryCount(activeQueriesRef.current.size);
+    setActiveQueriesReady(Array.from(activeQueriesRef.current.values())
+      .every(queryRun => !queryRun.isBackground || Boolean(queryRun.jobId)));
+  };
+
+  const finishActiveQuery = (executionId) => {
+    activeQueriesRef.current.delete(executionId);
+    setActiveQueryCount(activeQueriesRef.current.size);
+    setActiveQueriesReady(activeQueriesRef.current.size > 0
+      && Array.from(activeQueriesRef.current.values())
+        .every(queryRun => !queryRun.isBackground || Boolean(queryRun.jobId)));
+    if (activeQueriesRef.current.size === 0) setIsCancellingQuery(false);
+  };
+
+  const cancelRunningQueries = async () => {
+    const activeQueries = Array.from(activeQueriesRef.current.values());
+    if (activeQueries.length === 0 || isCancellingQuery) return;
+    setIsCancellingQuery(true);
+    const failures = await Promise.all(activeQueries.map(async (activeQuery) => {
+      try {
+        const response = activeQuery.jobId
+          ? await cancelQueryJob(activeQuery.jobId)
+          : await cancelQueryExecution(activeQuery.executionId);
+        if (!response.data?.cancelled) {
+          throw new Error(response.data?.message || 'The query may have already finished.');
+        }
+        return null;
+      } catch (error) {
+        return error;
+      }
+    }));
+    const firstFailure = failures.find(Boolean);
+    if (firstFailure) {
+      setError(`Could not cancel query: ${firstFailure.response?.data?.message || firstFailure.message}`);
+      setIsCancellingQuery(false);
+    } else {
+      setMessage(activeQueries.length === 1 ? 'Cancellation requested.' : `Cancellation requested for ${activeQueries.length} queries.`);
+      if (activeQueriesRef.current.size === 0) setIsCancellingQuery(false);
+    }
+  };
+
   const runQuery = async (forceRunAll = false, queryOverride = null) => {
     setError('');
     setMessage('');
@@ -494,6 +549,9 @@ function QueryEditorContent({ user, location }) {
       try {
         const batchResultsArr = await Promise.all(targets.map(async (target) => {
           const tStart = performance.now();
+          const executionId = createQueryExecutionId();
+          const background = isBackgroundQuery(queryToRun);
+          trackActiveQuery(executionId, { isBackground: background });
           try {
             const params = new URLSearchParams();
             if (target.database) params.append('database', target.database);
@@ -501,9 +559,12 @@ function QueryEditorContent({ user, location }) {
             const requestBody = {
               query: queryToRun,
               database: target.database,
+              queryExecutionId: executionId,
             };
-            const res = isBackgroundQuery(queryToRun)
-              ? await executeQueryJob(queryPath, requestBody)
+            const res = background
+              ? await executeQueryJob(queryPath, requestBody, {
+                onQueued: (jobId) => trackActiveQuery(executionId, { jobId }),
+              })
               : await API.post(queryPath, requestBody);
             const tEnd = performance.now();
             const data = res.data.results;
@@ -527,35 +588,41 @@ function QueryEditorContent({ user, location }) {
               affectedRows: data?.affectedRows,
               truncated: Boolean(res.data.truncated),
               message: Array.isArray(data)
-                ? `${data.length} rows retrieved${truncated ? ' (first 100 rows only; add LIMIT or WHERE to narrow results)' : ''}`
+                ? `${data.length} rows returned${truncated ? ' — Showing the first 1,000. Want more? Increase your query row limit.' : ''}`
                 : (data?.affectedRows !== undefined ? `${data.affectedRows} rows affected` : 'Success')
             };
           } catch (err) {
             const tEnd = performance.now();
+            const cancelled = isQueryCancellationError(err);
             return {
               key: `${target.connection._id}_${target.database || 'default'}`,
               connectionId: target.connection._id,
               connectionName: target.connection.name,
               connectionType: target.connection.type,
               database: target.database || '(default)',
-              status: 'error',
+              status: cancelled ? 'cancelled' : 'error',
               executionTime: (tEnd - tStart).toFixed(1),
               results: [],
               columns: [],
               rowCount: 0,
               // The database's message, then why it happened and what to do (when the server knows)
-              error: [
-                err.response?.data?.error || err.response?.data?.message || err.message || 'Execution failed',
-                err.response?.data?.reason && `\nWhy: ${err.response.data.reason}`,
-                err.response?.data?.hint && `What to do: ${err.response.data.hint}`,
-              ].filter(Boolean).join('\n')
+              error: cancelled
+                ? 'Query cancelled.'
+                : [
+                  err.response?.data?.error || err.response?.data?.message || err.message || 'Execution failed',
+                  err.response?.data?.reason && `\nWhy: ${err.response.data.reason}`,
+                  err.response?.data?.hint && `What to do: ${err.response.data.hint}`,
+                ].filter(Boolean).join('\n')
             };
+          } finally {
+            finishActiveQuery(executionId);
           }
         }));
 
         const overallEnd = performance.now();
         const totalDuration = (overallEnd - overallStart).toFixed(1);
         const successCount = batchResultsArr.filter(r => r.status === 'success').length;
+        const cancelledCount = batchResultsArr.filter(r => r.status === 'cancelled').length;
         const errorCount = batchResultsArr.filter(r => r.status === 'error').length;
 
         setBatchResults({
@@ -563,13 +630,14 @@ function QueryEditorContent({ user, location }) {
           summary: {
             total: targets.length,
             successCount,
+            cancelledCount,
             errorCount,
             totalTime: totalDuration
           }
         });
         setActiveResultKey('summary');
         setExecutionTime(totalDuration);
-        setMessage(`Batch executed across ${targets.length} targets (${successCount} successful, ${errorCount} failed) in ${totalDuration}ms`);
+        setMessage(`Batch executed across ${targets.length} targets (${successCount} successful, ${cancelledCount} cancelled, ${errorCount} failed) in ${totalDuration}ms`);
       } catch (err) {
         setError(err.message || 'Batch execution failed');
       } finally {
@@ -580,6 +648,9 @@ function QueryEditorContent({ user, location }) {
 
     // SINGLE CONNECTION MODE
     const startTime = performance.now();
+    const executionId = createQueryExecutionId();
+    const background = isBackgroundQuery(queryToRun);
+    trackActiveQuery(executionId, { isBackground: background });
 
     try {
       const params = new URLSearchParams();
@@ -592,9 +663,11 @@ function QueryEditorContent({ user, location }) {
       }
 
       const queryPath = `${path}${params.toString() ? `?${params.toString()}` : ''}`;
-      const requestBody = { query: queryToRun };
-      const res = isBackgroundQuery(queryToRun)
-        ? await executeQueryJob(queryPath, requestBody)
+      const requestBody = { query: queryToRun, queryExecutionId: executionId };
+      const res = background
+        ? await executeQueryJob(queryPath, requestBody, {
+          onQueued: (jobId) => trackActiveQuery(executionId, { jobId }),
+        })
         : await API.post(queryPath, requestBody);
 
       const data = res.data.results;
@@ -607,7 +680,7 @@ function QueryEditorContent({ user, location }) {
       if (Array.isArray(data) && data.length > 0) {
         setColumns(Object.keys(data[0]));
         setResults(data);
-        setMessage(`${data.length} rows retrieved${isSelection ? ' (Executed selection)' : ''}${truncated ? '. Showing the first 100 rows; add a LIMIT or WHERE clause to narrow the results' : ''}`);
+        setMessage(`${data.length} rows returned${isSelection ? ' (Executed selection)' : ''}${truncated ? ' — Showing the first 1,000. Want more? Increase your query row limit.' : ''}`);
       }
       // INSERT/UPDATE/DELETE — affected rows aayenge
       else if (data?.affectedRows !== undefined) {
@@ -637,15 +710,20 @@ function QueryEditorContent({ user, location }) {
           }
         }
       }
-
     } catch (err) {
-      setError(
-        err.response?.data?.error ||
-        err.response?.data?.message ||
-        err.message ||
-        'Query failed!'
-      );
+      if (isQueryCancellationError(err)) {
+        setError('');
+        setMessage('Query cancelled.');
+      } else {
+        setError(
+          err.response?.data?.error ||
+          err.response?.data?.message ||
+          err.message ||
+          'Query failed!'
+        );
+      }
     } finally {
+      finishActiveQuery(executionId);
       setLoading(false);
     }
   };
@@ -772,21 +850,20 @@ function QueryEditorContent({ user, location }) {
   };
 
   const selectSuggestion = (selectedToken) => {
-    if (textareaRef.current) {
-      const start = suggestionReplacementRef.current.start;
-      const end = suggestionReplacementRef.current.end;
-      const newQuery = query.substring(0, start) + selectedToken + query.substring(end);
-      setQuery(newQuery);
-      setShowSuggestions(false);
-      
-      setTimeout(() => {
-        if (textareaRef.current) {
-          textareaRef.current.focus();
-          const newCursorPos = start + String(selectedToken).length;
-          textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
-        }
-      }, 50);
-    }
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const { start, end } = suggestionReplacementRef.current;
+    const token = String(selectedToken);
+    textarea.setRangeText(token, start, end, 'end');
+    setQuery(textarea.value);
+    setShowSuggestions(false);
+
+    requestAnimationFrame(() => {
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      const newCursorPos = start + token.length;
+      textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
+    });
   };
 
   const handleCSVFileChange = (e) => {
@@ -1014,7 +1091,8 @@ function QueryEditorContent({ user, location }) {
       }
       if (e.key === 'Tab' || e.key === 'Enter') {
         e.preventDefault();
-        selectSuggestion(suggestions[selectedSuggestionIdx]);
+        e.stopPropagation();
+        selectSuggestion(suggestions[selectedSuggestionIdx] ?? suggestions[0]);
         return;
       }
       if (e.key === 'Escape') {
@@ -1685,6 +1763,15 @@ function QueryEditorContent({ user, location }) {
                     </button>
                     <button
                       type="button"
+                      onClick={cancelRunningQueries}
+                      disabled={!loading || isCancellingQuery || activeQueryCount === 0 || !activeQueriesReady}
+                      title={executionMode === 'batch' ? 'Cancel all running queries' : 'Cancel the running query'}
+                      className="cd-btn-outline !h-10 !border-red-300 !text-red-700 hover:!bg-red-50 disabled:opacity-50"
+                    >
+                      {isCancellingQuery ? 'Cancelling...' : executionMode === 'batch' ? 'Cancel Queries' : 'Cancel Query'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => runQuery(true)}
                       disabled={loading || !query.trim()}
                       title="Run the entire script"
@@ -1789,7 +1876,7 @@ function QueryEditorContent({ user, location }) {
 
         {/* Success Message */}
         {message && !error && (
-          <div className="mb-4 bg-green-50 border border-green-200 text-green-600 text-sm px-4 py-3 rounded-lg flex items-center justify-between">
+          <div className={`mb-4 ${message.toLowerCase().includes('cancel') ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-green-50 border-green-200 text-green-600'} border text-sm px-4 py-3 rounded-lg flex items-center justify-between`}>
             <span>✅ {message}</span>
             {executionTime && (
               <span className="text-xs font-mono bg-green-100 text-green-800 px-2 py-0.5 rounded font-semibold">
@@ -1836,6 +1923,7 @@ function QueryEditorContent({ user, location }) {
               <div className="aq-metrics">
                 <div className="aq-metric"><small>Targets</small><b>{batchResults.summary.total}</b></div>
                 <div className="aq-metric is-ok"><small>Success</small><b>{batchResults.summary.successCount}</b></div>
+                <div className="aq-metric"><small>Cancelled</small><b>{batchResults.summary.cancelledCount}</b></div>
                 <div className={`aq-metric ${batchResults.summary.errorCount > 0 ? 'is-bad' : ''}`}><small>Errors</small><b>{batchResults.summary.errorCount}</b></div>
                 <div className="aq-metric"><small>Time</small><b>{batchResults.summary.totalTime} ms</b></div>
               </div>
@@ -1862,12 +1950,12 @@ function QueryEditorContent({ user, location }) {
                   role="tab"
                   aria-selected={activeResultKey === tgt.key}
                   onClick={() => setActiveResultKey(tgt.key)}
-                  className={`aq-tab ${activeResultKey === tgt.key ? 'is-active' : ''} ${tgt.status === 'error' ? 'is-error' : ''}`}
+                  className={`aq-tab ${activeResultKey === tgt.key ? 'is-active' : ''} ${tgt.status !== 'success' ? 'is-error' : ''}`}
                 >
                   <EngineIcon type={tgt.connectionType} size={15} />
                   <span>{tgt.connectionName} <span className="aq-tab-sep">›</span> {tgt.database}</span>
                   <span className={`aq-tab-badge ${tgt.status === 'success' ? 'is-ok' : 'is-bad'}`}>
-                    {tgt.status === 'success' ? `${tgt.rowCount} row${tgt.rowCount !== 1 ? 's' : ''}` : 'Error'}
+                    {tgt.status === 'success' ? `${tgt.rowCount} row${tgt.rowCount !== 1 ? 's' : ''}` : tgt.status === 'cancelled' ? 'Cancelled' : 'Error'}
                   </span>
                 </button>
               ))}
@@ -1901,6 +1989,8 @@ function QueryEditorContent({ user, location }) {
                         <td>
                           {tgt.status === 'success' ? (
                             <span className="aq-status is-ok"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>Success</span>
+                          ) : tgt.status === 'cancelled' ? (
+                            <span className="aq-status is-bad">Cancelled</span>
                           ) : (
                             <span className="aq-status is-bad"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>Error</span>
                           )}
@@ -1945,7 +2035,7 @@ function QueryEditorContent({ user, location }) {
                         <p>
                           Ran in {activeTarget.executionTime} ms
                           <span className={`aq-status ${activeTarget.status === 'success' ? 'is-ok' : 'is-bad'}`}>
-                            {activeTarget.status === 'success' ? 'Success' : 'Error'}
+                            {activeTarget.status === 'success' ? 'Success' : activeTarget.status === 'cancelled' ? 'Cancelled' : 'Error'}
                           </span>
                         </p>
                       </div>
@@ -1972,6 +2062,11 @@ function QueryEditorContent({ user, location }) {
                       <pre>{activeTarget.error}</pre>
                     </div>
                   )}
+                  {activeTarget.status === 'cancelled' && (
+                    <div className="aq-ok-box">
+                      <p>Query cancelled.</p>
+                    </div>
+                  )}
 
                   {/* If Success with No Rows Returned or Affected Rows */}
                   {activeTarget.status === 'success' && activeTarget.results?.length === 0 && (
@@ -1986,6 +2081,7 @@ function QueryEditorContent({ user, location }) {
                     <div className="aq-data">
                       <div className="aq-data-head">
                         <span>{activeTarget.results.length} row{activeTarget.results.length !== 1 ? 's' : ''} returned</span>
+                        {activeTarget.truncated && <small>Want more? Increase your query row limit.</small>}
                         <span className="font-mono">{activeTarget.executionTime} ms</span>
                       </div>
                       <div className="overflow-x-auto max-h-[450px]">

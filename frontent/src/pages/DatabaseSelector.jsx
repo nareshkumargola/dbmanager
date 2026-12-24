@@ -1,11 +1,14 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import Navbar from '../components/Navbar';
+import { getConnectionTabId, withConnectionTabId } from '../utils/connectionTabs';
 
 export default function DatabaseSelector() {
   const { id } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
+  const connectionTabId = getConnectionTabId(location.search);
   const [databases, setDatabases] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -102,7 +105,10 @@ export default function DatabaseSelector() {
             {databases.map((db, i) => (
               <div
                 key={i}
-                onClick={() => navigate(`/connections/${id}/db/${db}`)}
+                onClick={() => {
+                  const target = `/connections/${id}/db/${db}`;
+                  navigate(connectionTabId ? withConnectionTabId(target, connectionTabId) : target);
+                }}
                 className="bg-white rounded-xl border border-gray-200 p-5 cursor-pointer hover:border-gray-400 hover:shadow-sm transition group"
               >
                 <div className="flex items-center justify-between">

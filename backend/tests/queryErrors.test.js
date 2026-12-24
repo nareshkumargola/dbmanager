@@ -19,7 +19,13 @@ const express = require('express');
 const mongoose = require('mongoose');
 const { Pool } = require('pg');
 const { describeQueryError, lineAndColumn } = require('../utils/queryErrors');
-const { addDefaultRowLimit, runPgEditorQuery, runPgEditorQueryDetailed, toEditorResult } = require('../utils/pgEditorQuery');
+const {
+  addDefaultRowLimit,
+  runPgEditorQuery,
+  runPgEditorQueryDetailed,
+  toEditorResult,
+  MAX_RESULT_ROWS,
+} = require('../utils/pgEditorQuery');
 
 const PG_URL = process.env.TEST_PG_URL;
 const pgOnly = { skip: PG_URL ? false : 'set TEST_PG_URL to a throwaway PostgreSQL server' };
@@ -92,11 +98,11 @@ test('editor results: last result with columns, or rows changed', () => {
 
 test('unbounded PostgreSQL SELECTs have a safe default row limit', () => {
   assert.deepEqual(addDefaultRowLimit('SELECT * FROM ledgermaster;'), {
-    query: 'SELECT * FROM ledgermaster LIMIT 101;',
+    query: `SELECT * FROM ledgermaster LIMIT ${MAX_RESULT_ROWS + 1};`,
     limited: true,
   });
   assert.deepEqual(addDefaultRowLimit('WITH ledger AS (SELECT * FROM ledgermaster) SELECT * FROM ledger'), {
-    query: 'WITH ledger AS (SELECT * FROM ledgermaster) SELECT * FROM ledger LIMIT 101',
+    query: `WITH ledger AS (SELECT * FROM ledgermaster) SELECT * FROM ledger LIMIT ${MAX_RESULT_ROWS + 1}`,
     limited: true,
   });
   assert.equal(addDefaultRowLimit("SELECT 'limit' AS note -- LIMIT 2\n;").limited, true);
@@ -114,16 +120,16 @@ test('the editor runner returns a truncated marker for results beyond its defaul
         return {
           command: 'SELECT',
           fields: [{}],
-          rows: Array.from({ length: 101 }, (_, index) => ({ n: index + 1 })),
+          rows: Array.from({ length: MAX_RESULT_ROWS + 1 }, (_, index) => ({ n: index + 1 })),
         };
       },
       release: () => {},
     }),
   };
 
-  const result = await runPgEditorQueryDetailed(fakePool, 'SELECT generate_series(1, 150) AS n');
-  assert.equal(submittedQuery, 'SELECT generate_series(1, 150) AS n LIMIT 101');
-  assert.equal(result.results.length, 100);
+  const result = await runPgEditorQueryDetailed(fakePool, 'SELECT generate_series(1, 1100) AS n');
+  assert.equal(submittedQuery, `SELECT generate_series(1, 1100) AS n LIMIT ${MAX_RESULT_ROWS + 1}`);
+  assert.equal(result.results.length, MAX_RESULT_ROWS);
   assert.equal(result.truncated, true);
 });
 
@@ -174,12 +180,12 @@ test('several statements show the last result, and updates report rows changed',
   assert.deepEqual(await runPgEditorQuery(pool, 'update qe_rows set n = n + 1'), { affectedRows: 3 });
 });
 
-test('an unbounded SELECT returns at most 100 rows and reports truncation', pgOnly, async () => {
+test('an unbounded SELECT returns at most 1,000 rows and reports truncation', pgOnly, async () => {
   const pool = makePool();
-  const result = await runPgEditorQueryDetailed(pool, 'SELECT generate_series(1, 150) AS n');
-  assert.equal(result.results.length, 100);
+  const result = await runPgEditorQueryDetailed(pool, 'SELECT generate_series(1, 1100) AS n');
+  assert.equal(result.results.length, MAX_RESULT_ROWS);
   assert.equal(result.results[0].n, 1);
-  assert.equal(result.results[99].n, 100);
+  assert.equal(result.results[MAX_RESULT_ROWS - 1].n, MAX_RESULT_ROWS);
   assert.equal(result.truncated, true);
 });
 

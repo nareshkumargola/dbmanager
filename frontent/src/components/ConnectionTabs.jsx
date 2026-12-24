@@ -1,21 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getConnectionId, updateConnectionTab } from '../utils/connectionTabs';
+import {
+  getConnectionId,
+  getConnectionTabId,
+  updateConnectionTab,
+  withConnectionTabId,
+} from '../utils/connectionTabs';
 
 const readTabs = (key) => {
   try {
     const saved = JSON.parse(localStorage.getItem(key) || '[]');
     if (!Array.isArray(saved)) return [];
-    return saved.filter((tab) => {
+    return saved.map((tab) => {
       if (!tab || typeof tab.id !== 'string' || typeof tab.to !== 'string') return false;
       try {
         const url = new URL(tab.to, window.location.origin);
-        return url.origin === window.location.origin && getConnectionId(url.pathname) === tab.id;
+        const connectionId = getConnectionId(url.pathname);
+        if (url.origin !== window.location.origin || connectionId !== tab.id) return null;
+        const tabId = url.searchParams.get('connectionTab') || tab.tabId || tab.id;
+        if (typeof tabId !== 'string') return null;
+        return {
+          id: connectionId,
+          tabId,
+          to: withConnectionTabId(`${url.pathname}${url.search}${url.hash}`, tabId),
+        };
       } catch {
-        return false;
+        return null;
       }
-    });
+    }).filter(Boolean);
   } catch (error) {
     console.error('Could not restore open connection tabs:', error);
     return [];
@@ -33,14 +46,15 @@ export default function ConnectionTabs({ connections = [] }) {
     tabs: readTabs(storageKey),
   }));
   const activeConnectionId = getConnectionId(location.pathname);
+  const activeTabId = getConnectionTabId(location.search) || activeConnectionId;
   const activePath = `${location.pathname}${location.search}${location.hash}`;
   let tabs = tabState.tabs;
   if (tabState.storageKey !== storageKey) {
     tabs = readTabs(storageKey);
-    if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath);
+    if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath, activeTabId);
     setTabState({ storageKey, route: activePath, tabs });
   } else if (tabState.route !== activePath) {
-    if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath);
+    if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath, activeTabId);
     setTabState({ ...tabState, route: activePath, tabs });
   }
   const connectionsById = useMemo(() => {
@@ -63,21 +77,34 @@ export default function ConnectionTabs({ connections = [] }) {
     }
   }, [storageKey, tabState]);
 
-  const connectionTabs = useMemo(() => tabs.map((tab) => ({
-    ...tab,
-    name: connectionsById[tab.id]?.name || `Connection ${tab.id.slice(-4)}`,
-    type: connectionsById[tab.id]?.type,
-  })), [tabs, connectionsById]);
+  const connectionTabs = useMemo(() => {
+    const namedTabs = tabs.map((tab) => ({
+      ...tab,
+      name: connectionsById[tab.id]?.name || `Connection ${tab.id.slice(-4)}`,
+      type: connectionsById[tab.id]?.type,
+    }));
+    const nameCounts = new Map();
+    namedTabs.forEach((tab) => nameCounts.set(tab.name, (nameCounts.get(tab.name) || 0) + 1));
+    const nameIndexes = new Map();
+    return namedTabs.map((tab) => {
+      const index = (nameIndexes.get(tab.name) || 0) + 1;
+      nameIndexes.set(tab.name, index);
+      return {
+        ...tab,
+        label: nameCounts.get(tab.name) > 1 ? `${tab.name} (${index})` : tab.name,
+      };
+    });
+  }, [tabs, connectionsById]);
 
   const closeTab = (event, tabId) => {
     event.stopPropagation();
-    const index = tabs.findIndex((tab) => tab.id === tabId);
+    const index = tabs.findIndex((tab) => tab.tabId === tabId);
     const nextTab = tabs[index + 1] || tabs[index - 1];
     setTabState((previous) => ({
       ...previous,
-      tabs: previous.tabs.filter((tab) => tab.id !== tabId),
+      tabs: previous.tabs.filter((tab) => tab.tabId !== tabId),
     }));
-    if (activeConnectionId === tabId) {
+    if (activeTabId === tabId) {
       navigate(nextTab?.to || '/connections', { replace: true });
     }
   };
@@ -88,10 +115,10 @@ export default function ConnectionTabs({ connections = [] }) {
     <div className="flex min-h-11 items-center gap-2 border-b border-slate-200 bg-white px-3">
       <nav aria-label="Open database connections" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
         {connectionTabs.map((tab) => {
-          const isActive = tab.id === activeConnectionId;
+          const isActive = tab.tabId === activeTabId;
           return (
             <div
-              key={tab.id}
+              key={tab.tabId}
               className={`group flex max-w-56 shrink-0 items-center gap-2 rounded-t-md border px-2 py-1 text-xs transition ${
                 isActive
                   ? 'border-slate-300 border-b-white bg-white font-semibold text-slate-900'
@@ -101,18 +128,18 @@ export default function ConnectionTabs({ connections = [] }) {
               <button
                 type="button"
                 onClick={() => navigate(tab.to)}
-                title={`${tab.name}${tab.type ? ` (${tab.type})` : ''}`}
+                title={`${tab.label}${tab.type ? ` (${tab.type})` : ''}`}
                 aria-current={isActive ? 'page' : undefined}
                 className="flex min-w-0 items-center gap-2 py-1 text-left"
               >
-                <span className="truncate">{tab.name}</span>
+                <span className="truncate">{tab.label}</span>
                 {tab.type && <span className="shrink-0 text-[10px] uppercase text-slate-400">{tab.type}</span>}
               </button>
               <button
                 type="button"
-                aria-label={`Close ${tab.name} tab`}
-                title={`Close ${tab.name} tab`}
-                onClick={(event) => closeTab(event, tab.id)}
+                aria-label={`Close ${tab.label} tab`}
+                title={`Close ${tab.label} tab`}
+                onClick={(event) => closeTab(event, tab.tabId)}
                 className="rounded px-1 text-slate-400 hover:bg-slate-200 hover:text-slate-800"
               >
                 ×

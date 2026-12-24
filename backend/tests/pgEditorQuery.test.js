@@ -8,11 +8,11 @@ const {
 
 test('adds a default row cap to PostgreSQL SELECT and CTE queries', () => {
   assert.deepEqual(addDefaultRowLimit('SELECT * FROM users;'), {
-    query: 'SELECT * FROM users LIMIT 101;',
+    query: `SELECT * FROM users LIMIT ${MAX_RESULT_ROWS + 1};`,
     limited: true,
   });
   assert.deepEqual(addDefaultRowLimit('WITH recent AS (SELECT * FROM events) SELECT * FROM recent'), {
-    query: 'WITH recent AS (SELECT * FROM events) SELECT * FROM recent LIMIT 101',
+    query: `WITH recent AS (SELECT * FROM events) SELECT * FROM recent LIMIT ${MAX_RESULT_ROWS + 1}`,
     limited: true,
   });
 });
@@ -54,6 +54,6 @@ test('returns only the configured rows and reports truncation', async () => {
 
   assert.equal(result.results.length, MAX_RESULT_ROWS);
   assert.equal(result.truncated, true);
-  assert.ok(calls.includes('SELECT * FROM users LIMIT 101'));
+  assert.ok(calls.includes(`SELECT * FROM users LIMIT ${MAX_RESULT_ROWS + 1}`));
   assert.ok(calls.includes('RESET statement_timeout'));
 });

@@ -14,7 +14,14 @@ import { copyToClipboard } from '../utils/clipboard';
 import OverviewTrend from '../components/OverviewTrend';
 import EngineIcon from '../components/EngineIcon';
 import { createIndentKeyHandler, extractSimpleSelectTable, formatResultCell, formatSql } from '../utils/queryResults';
-import { executeQueryJob, isBackgroundQuery } from '../utils/queryJobs';
+import {
+  cancelQueryExecution,
+  cancelQueryJob,
+  createQueryExecutionId,
+  executeQueryJob,
+  isBackgroundQuery,
+  isQueryCancellationError,
+} from '../utils/queryJobs';
 
 const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'MongoDB', oracle: 'Oracle' };
 
@@ -192,6 +199,7 @@ export default function ConnectionDashboard() {
       { id: 'tab-1', name: 'Query 1', query: '', results: [], columns: [], error: '', msg: '', loading: false }
     ];
   });
+  const [queryRunsByTab, setQueryRunsByTab] = useState({});
   const queryTabsScrollRef = useRef(null);
   const fullscreenQueryTabsScrollRef = useRef(null);
 
@@ -271,6 +279,7 @@ export default function ConnectionDashboard() {
   const queryResults = activeQueryTab.results;
   const queryColumns = activeQueryTab.columns;
   const queryLoading = activeQueryTab.loading;
+  const queryRunInfo = queryRunsByTab[activeQueryTabId];
   const queryError = activeQueryTab.error;
   const queryMsg = activeQueryTab.msg;
   // A corrected query the server suggested for the last error (PostgreSQL names that need quotes)
@@ -294,17 +303,57 @@ export default function ConnectionDashboard() {
   const setQueryColumns = (val) => {
     setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, columns: typeof val === 'function' ? val(t.columns) : val } : t));
   };
-  const setQueryLoading = (val) => {
-    setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, loading: typeof val === 'function' ? val(t.loading) : val } : t));
+  const setQueryLoading = (val, tabId = activeQueryTabId) => {
+    setQueryTabs(prev => prev.map(t => t.id === tabId ? { ...t, loading: typeof val === 'function' ? val(t.loading) : val } : t));
   };
-  const setQueryError = (val) => {
-    setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, error: typeof val === 'function' ? val(t.error) : val } : t));
+  const setQueryErrorForTab = (tabId, val) => {
+    setQueryTabs(prev => prev.map(t => t.id === tabId ? { ...t, error: typeof val === 'function' ? val(t.error) : val } : t));
   };
+  const setQueryError = (val) => setQueryErrorForTab(activeQueryTabId, val);
   const setQueryFix = (val) => {
     setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, fix: val } : t));
   };
-  const setQueryMsg = (val) => {
-    setQueryTabs(prev => prev.map(t => t.id === activeQueryTabId ? { ...t, msg: typeof val === 'function' ? val(t.msg) : val } : t));
+  const setQueryMsgForTab = (tabId, val) => {
+    setQueryTabs(prev => prev.map(t => t.id === tabId ? { ...t, msg: typeof val === 'function' ? val(t.msg) : val } : t));
+  };
+  const setQueryMsg = (val) => setQueryMsgForTab(activeQueryTabId, val);
+
+  const trackQueryRun = (tabId, executionId, updates = {}, create = false) => {
+    setQueryRunsByTab(previous => {
+      const current = previous[tabId];
+      if (current?.executionId !== executionId && !create) return previous;
+      return {
+        ...previous,
+        [tabId]: { ...current, ...updates, executionId },
+      };
+    });
+  };
+
+  const finishQueryRun = (tabId, executionId) => {
+    setQueryRunsByTab(previous => {
+      if (previous[tabId]?.executionId !== executionId) return previous;
+      const next = { ...previous };
+      delete next[tabId];
+      return next;
+    });
+  };
+
+  const cancelQueryRun = async (tabId = activeQueryTabId) => {
+    const activeRun = queryRunsByTab[tabId];
+    if (!activeRun || activeRun.cancelling) return;
+    trackQueryRun(tabId, activeRun.executionId, { cancelling: true });
+    try {
+      const response = activeRun.jobId
+        ? await cancelQueryJob(activeRun.jobId)
+        : await cancelQueryExecution(activeRun.executionId);
+      if (!response.data?.cancelled) {
+        throw new Error(response.data?.message || 'The query may have already finished.');
+      }
+      setQueryMsgForTab(tabId, 'Cancellation requested...');
+    } catch (error) {
+      setQueryErrorForTab(tabId, `Could not cancel query: ${error.response?.data?.message || error.message}`);
+      trackQueryRun(tabId, activeRun.executionId, { cancelling: false });
+    }
   };
 
   const addQueryTab = () => {
@@ -748,18 +797,17 @@ export default function ConnectionDashboard() {
   const insertSuggestion = (textareaRefToUse, selectedSuggestionOverride) => {
     const textarea = textareaRefToUse.current;
     if (!textarea || suggestions.length === 0) return;
-    const val = textarea.value;
-    const selectedSuggestion = selectedSuggestionOverride ?? suggestions[suggestionsActiveIndex];
+    const selectedSuggestion = selectedSuggestionOverride ?? suggestions[suggestionsActiveIndex] ?? suggestions[0];
     if (!selectedSuggestion) return;
     const start = suggestionReplacementRef.current.start;
     const end = suggestionReplacementRef.current.end;
-    const before = val.substring(0, start);
-    const after = val.substring(end);
-    setQuery(before + selectedSuggestion + ' ' + after);
+    const insertedText = `${selectedSuggestion} `;
+    textarea.setRangeText(insertedText, start, end, 'end');
+    setQuery(textarea.value);
     setShowSuggestions(false);
     setTimeout(() => {
       textarea.focus();
-      const newCursorPos = before.length + String(selectedSuggestion).length + 1;
+      const newCursorPos = start + insertedText.length;
       textarea.setSelectionRange(newCursorPos, newCursorPos);
     }, 0);
   };
@@ -827,7 +875,9 @@ export default function ConnectionDashboard() {
         setSuggestionsActiveIndex(prev => (prev - 1 + suggestions.length) % suggestions.length);
       } else if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
+        e.stopPropagation();
         insertSuggestion(textareaRefToUse);
+        return;
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setShowSuggestions(false);
@@ -1381,6 +1431,10 @@ export default function ConnectionDashboard() {
 
   const sendQueryToEditorAndRun = async (queryText, successMsg = 'Query transferred & executed in Editor!') => {
     if (!queryText) return;
+    const runTabId = activeQueryTabId;
+    const executionId = createQueryExecutionId();
+    const background = isBackgroundQuery(queryText);
+    trackQueryRun(runTabId, executionId, { isBackground: background }, true);
 
     setQueryTabs(prev => prev.map(tab => {
       if (tab.id === activeQueryTabId) {
@@ -1394,33 +1448,41 @@ export default function ConnectionDashboard() {
 
     setQueryResults([]);
     setQueryError('');
-    setQueryLoading(true);
+    setQueryLoading(true, runTabId);
     try {
       const queryPath = `/connections/${id}/query`;
       const requestBody = {
         query: queryText,
         database: activeDb || connectionDetails?.database,
+        queryExecutionId: executionId,
       };
-      const res = isBackgroundQuery(queryText)
-        ? await executeQueryJob(queryPath, requestBody)
+      const res = background
+        ? await executeQueryJob(queryPath, requestBody, {
+          onQueued: (jobId) => trackQueryRun(runTabId, executionId, { jobId }),
+        })
         : await API.post(queryPath, requestBody);
       setQueryResults(res.data.results || []);
       setQueryColumns(Array.isArray(res.data.results) && res.data.results.length > 0
         ? Object.keys(res.data.results[0])
         : []);
       showToast(res.data.truncated
-        ? 'Results were limited for safety. Add a WHERE or LIMIT clause to control the output.'
+        ? 'Results were limited to 1,000 rows. Want more? Increase your query row limit.'
         : successMsg);
 
       if (selectedTable) {
         fetchTableData(selectedTable);
       }
     } catch (err) {
-      const errText = err.response?.data?.error || err.response?.data?.message || err.message || 'Query execution failed';
-      setQueryError(errText);
-      showToast(`❌ Query execution failed: ${errText}`, 'error');
+      if (isQueryCancellationError(err)) {
+        setQueryMsgForTab(runTabId, 'Query cancelled.');
+      } else {
+        const errText = err.response?.data?.error || err.response?.data?.message || err.message || 'Query execution failed';
+        setQueryErrorForTab(runTabId, errText);
+        showToast(`❌ Query execution failed: ${errText}`, 'error');
+      }
     } finally {
-      setQueryLoading(false);
+      finishQueryRun(runTabId, executionId);
+      setQueryLoading(false, runTabId);
     }
   };
 
@@ -1854,7 +1916,11 @@ export default function ConnectionDashboard() {
       return;
     }
 
-    setQueryLoading(true);
+    const runTabId = activeQueryTabId;
+    const executionId = createQueryExecutionId();
+    const background = isBackgroundQuery(queryToRun);
+    trackQueryRun(runTabId, executionId, { isBackground: background }, true);
+    setQueryLoading(true, runTabId);
     setQueryError('');
     setQueryFix(null);
     setQueryMsg('');
@@ -1865,9 +1931,11 @@ export default function ConnectionDashboard() {
     setSortDirection(null);
     try {
       const queryPath = `/connections/${id}/query${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`;
-      const requestBody = { query: queryToRun };
-      const res = isBackgroundQuery(queryToRun)
-        ? await executeQueryJob(queryPath, requestBody)
+      const requestBody = { query: queryToRun, queryExecutionId: executionId };
+      const res = background
+        ? await executeQueryJob(queryPath, requestBody, {
+          onQueued: (jobId) => trackQueryRun(runTabId, executionId, { jobId }),
+        })
         : await API.post(queryPath, requestBody);
 
       if (res.data.databaseChanged) {
@@ -1882,7 +1950,7 @@ export default function ConnectionDashboard() {
         setQueryResults(data);
         if (data.length > 0) {
           setQueryColumns(Object.keys(data[0]));
-          setQueryMsg(`${data.length} rows returned${res.data.truncated ? ' (first 100 rows shown; narrow the query with WHERE or LIMIT)' : ''} — ${res.data.executionTime}ms${selectionSuffix}`);
+          setQueryMsg(`${data.length} rows returned${res.data.truncated ? ' — Showing the first 1,000. Want more? Increase your query row limit.' : ''} — ${res.data.executionTime}ms${selectionSuffix}`);
         } else {
           setQueryColumns([]);
           setQueryMsg(`0 rows returned (No data in table) — ${res.data.executionTime}ms${selectionSuffix}`);
@@ -1900,19 +1968,25 @@ export default function ConnectionDashboard() {
         setUnreadAuditCount(prev => prev + 1);
       }
     } catch (err) {
-      setQueryError(
-        err.response?.data?.error ||
-        err.response?.data?.message ||
-        err.message ||
-        'Query failed!'
-      );
-      // The server says why it failed (reason) and what to do (hint), and may offer a fixed query
-      const info = err.response?.data || {};
-      if (info.reason || info.hint || info.suggestedQuery) {
-        setQueryFix({ reason: info.reason || null, hint: info.hint || null, suggestedQuery: info.suggestedQuery || null, original: queryToRun, isSelection });
+      if (isQueryCancellationError(err)) {
+        setQueryMsgForTab(runTabId, 'Query cancelled.');
+      } else {
+        setQueryErrorForTab(
+          runTabId,
+          err.response?.data?.error ||
+          err.response?.data?.message ||
+          err.message ||
+          'Query failed!'
+        );
+        // The server says why it failed (reason, hint), and may offer a fixed query
+        const info = err.response?.data || {};
+        if (info.reason || info.hint || info.suggestedQuery) {
+          setQueryFix({ reason: info.reason || null, hint: info.hint || null, suggestedQuery: info.suggestedQuery || null, original: queryToRun, isSelection });
+        }
       }
     } finally {
-      setQueryLoading(false);
+      finishQueryRun(runTabId, executionId);
+      setQueryLoading(false, runTabId);
     }
   };
 
@@ -2354,12 +2428,10 @@ export default function ConnectionDashboard() {
     showToast(`Exported ${viewerRows.length} row${viewerRows.length === 1 ? '' : 's'} as ${format.toUpperCase()}`);
   };
 
-  // Ready-made "first 100 rows" query for a table, in the right dialect
+  // The query endpoint applies the default 1,000-row cap and reports when results are truncated.
   const buildPreviewQuery = (tableName) => {
-    if (dbType === 'mongodb') return `db.${tableName}.find({}).limit(100)`;
-    // ROWNUM also works on Oracle 11g
-    if (dbType === 'oracle') return `SELECT * FROM ${qTable(tableName)} WHERE ROWNUM <= 100`;
-    return `SELECT * FROM ${qTable(tableName)} LIMIT 100;`;
+    if (dbType === 'mongodb') return `db.${tableName}.find({})`;
+    return `SELECT * FROM ${qTable(tableName)}`;
   };
 
   // Shared pager: First / Prev / page numbers / Next / Last
@@ -2416,6 +2488,12 @@ export default function ConnectionDashboard() {
   const hasQueryOutput = Boolean(queryLoading || queryError || queryMsg || queryResults.length > 0);
   const renderQueryOutput = () => (
     <>
+                    {queryLoading && (
+                      <div className="mb-4 text-sm px-4 py-3 rounded-xl border border-gray-200 bg-white text-gray-600 flex items-center gap-2">
+                          <span className="w-4 h-4 border-2 border-gray-300 border-t-[#0d9da4] rounded-full animate-spin" aria-hidden="true" />
+                          Running query...
+                      </div>
+                    )}
                     {queryError && (
                       <div className="mb-4 bg-red-50 text-red-600 text-sm px-4 py-3 rounded-xl border border-red-200">
                         <div>❌ {queryError}</div>
@@ -2438,11 +2516,11 @@ export default function ConnectionDashboard() {
                       </div>
                     )}
                     {queryMsg && !queryError && (
-                      <div className={`mb-4 text-sm px-4 py-3 rounded-xl border flex items-center gap-2 font-medium ${queryMsg.includes('0 rows') || queryMsg.includes('No data')
+                      <div className={`mb-4 text-sm px-4 py-3 rounded-xl border flex items-center gap-2 font-medium ${queryMsg.includes('0 rows') || queryMsg.includes('No data') || queryMsg.toLowerCase().includes('cancel')
                           ? 'bg-amber-50 text-amber-900 border-amber-200'
                           : 'bg-emerald-50 text-emerald-900 border-emerald-200'
                         }`}>
-                        <span>{queryMsg.includes('0 rows') || queryMsg.includes('No data') ? '⚠️' : '✅'}</span>
+                        <span>{queryMsg.includes('0 rows') || queryMsg.includes('No data') || queryMsg.toLowerCase().includes('cancel') ? '⚠️' : '✅'}</span>
                         <span>{queryMsg}</span>
                       </div>
                     )}
@@ -5444,7 +5522,7 @@ export default function ConnectionDashboard() {
                                   : dbType === 'postgresql'
                                     ? 'Write PostgreSQL query (e.g. SELECT * FROM users;) — Press Ctrl+Enter to run'
                                     : dbType === 'oracle'
-                                      ? 'Write Oracle query (e.g. SELECT * FROM users WHERE ROWNUM <= 100;) — Press Ctrl+Enter to run'
+                                      ? 'Write Oracle query (e.g. SELECT * FROM users WHERE ROWNUM <= 1000;) — Press Ctrl+Enter to run'
                                       : 'Write MySQL query (e.g. SELECT * FROM users;) — Press Ctrl+Enter to run, Ctrl+/ to comment/uncomment'
                               }
                               className="sql-editor-textarea"
@@ -5515,6 +5593,15 @@ export default function ConnectionDashboard() {
                                   <path d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M10 9l5 3-5 3z" />
                                 </svg>
                                 Run Selection
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => cancelQueryRun(activeQueryTabId)}
+                                disabled={!queryLoading || !queryRunInfo || queryRunInfo.cancelling || (queryRunInfo.isBackground && !queryRunInfo.jobId)}
+                                title="Cancel the running query"
+                                className="cd-btn-outline !h-10 !border-red-300 !text-red-700 hover:!bg-red-50 disabled:opacity-50"
+                              >
+                                {queryRunInfo?.cancelling ? 'Cancelling...' : 'Cancel Query'}
                               </button>
                             </div>
 
@@ -5652,6 +5739,15 @@ export default function ConnectionDashboard() {
                                 className="px-3 py-1.5 bg-[#0d9da4] hover:bg-[#0b8a90] text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 shadow-xs disabled:opacity-50"
                               >
                                 <span>▶</span> Run Query
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => cancelQueryRun(activeQueryTabId)}
+                                disabled={!queryLoading || !queryRunInfo || queryRunInfo.cancelling || (queryRunInfo.isBackground && !queryRunInfo.jobId)}
+                                title="Cancel the running query"
+                                className="px-3 py-1.5 border border-red-300 bg-white text-red-700 text-xs font-bold rounded-lg transition hover:bg-red-50 disabled:opacity-50"
+                              >
+                                {queryRunInfo?.cancelling ? 'Cancelling...' : 'Cancel Query'}
                               </button>
                               <span className="text-gray-300 select-none">|</span>
                               <button
@@ -5829,12 +5925,6 @@ export default function ConnectionDashboard() {
                             {/* Output of the last run, inside the full-screen editor */}
                             {hasQueryOutput && (
                               <div className="cd-fs-output mt-4 flex-1 min-h-0 overflow-auto" aria-live="polite">
-                                {queryLoading && (
-                                  <div className="mb-4 text-sm px-4 py-3 rounded-xl border border-gray-200 bg-white text-gray-600 flex items-center gap-2">
-                                    <span className="w-4 h-4 border-2 border-gray-300 border-t-[#0d9da4] rounded-full animate-spin" aria-hidden="true" />
-                                    Running query...
-                                  </div>
-                                )}
                                 {renderQueryOutput()}
                               </div>
                             )}

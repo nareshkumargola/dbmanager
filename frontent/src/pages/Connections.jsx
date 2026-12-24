@@ -7,6 +7,7 @@ import Toast from '../components/Toast';
 import EngineIcon from '../components/EngineIcon';
 import ConnectionPager, { RowsPerPage } from '../components/ConnectionPager';
 import { CLOUD_PROVIDERS, DEFAULT_PORTS, cloudLabel } from '../utils/cloudProviders';
+import { createConnectionTabId, withConnectionTabId } from '../utils/connectionTabs';
 import './Connections.css';
 
 const ENGINE_META = {
@@ -154,6 +155,7 @@ const readLayout = () => {
 
 export default function Connections() {
   const navigate = useNavigate();
+  const openConnectionTab = (to) => navigate(withConnectionTabId(to, createConnectionTabId()));
   const { user, updateUser } = useAuth();
   const [toast, setToast] = useState(null);
   const [prioritySaving, setPrioritySaving] = useState(false);
@@ -214,6 +216,7 @@ export default function Connections() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [showConnectionPassword, setShowConnectionPassword] = useState(false);
   const [testLoading, setTestLoading] = useState(false);
   const [saveLoading, setSaveLoading] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -635,6 +638,7 @@ export default function Connections() {
       await API.post('/connections', processedForm);
       setSuccess('Connection saved successfully!');
       setShowForm(false);
+      setShowConnectionPassword(false);
       setTestResult(null);
       setAddTab('database');
       clearCloudChoice();
@@ -874,7 +878,7 @@ export default function Connections() {
   );
 
   const renderOpenButton = (conn) => (
-    <button type="button" onClick={() => navigate(`/connections/${conn._id}`)} className="cx-open-btn">
+    <button type="button" onClick={() => openConnectionTab(`/connections/${conn._id}`)} className="cx-open-btn">
       Open
       <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M5 12h14M13 6l6 6-6 6" />
@@ -964,7 +968,7 @@ export default function Connections() {
                 {hasPermission('connections') && (
                   <button
                     type="button"
-                    onClick={() => { setShowForm(true); setTestResult(null); }}
+                    onClick={() => { setShowForm(true); setShowConnectionPassword(false); setTestResult(null); }}
                     className="cx-btn-primary"
                   >
                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
@@ -1081,7 +1085,7 @@ export default function Connections() {
                     Secure Connection
                   </span>
                 )}
-                <button type="button" className="cx-btn-ghost" onClick={() => { setShowForm(false); setTestResult(null); }}>
+                <button type="button" className="cx-btn-ghost" onClick={() => { setShowForm(false); setShowConnectionPassword(false); setTestResult(null); }}>
                   <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
                     <path d="M6 6l12 12M18 6L6 18" />
                   </svg>
@@ -1268,14 +1272,34 @@ export default function Connections() {
                     </div>
                     <div>
                       <FieldLabel icon="lock" htmlFor="cx-field-password">Password</FieldLabel>
-                      <input
-                        id="cx-field-password"
-                        type="password"
-                        placeholder="Password"
-                        value={form.password}
-                        onChange={e => setForm({ ...form, password: e.target.value })}
-                        className="w-full px-4 py-2.5 border border-gray-200 rounded-lg text-sm outline-none bg-gray-50/50 focus:bg-white transition custom-focus"
-                      />
+                      <div className="relative">
+                        <input
+                          id="cx-field-password"
+                          type={showConnectionPassword ? 'text' : 'password'}
+                          placeholder="Password"
+                          value={form.password}
+                          onChange={e => setForm({ ...form, password: e.target.value })}
+                          className="w-full px-4 py-2.5 pr-11 border border-gray-200 rounded-lg text-sm outline-none bg-gray-50/50 focus:bg-white transition custom-focus"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConnectionPassword((visible) => !visible)}
+                          aria-label={showConnectionPassword ? 'Hide password' : 'Show password'}
+                          aria-pressed={showConnectionPassword}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 transition-colors hover:text-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
+                        >
+                          {showConnectionPassword ? (
+                            <svg className="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8M9.9 5.2A9.8 9.8 0 0112 5c5 0 9 4.5 10 7-.4 1-1.2 2.3-2.4 3.5M6.2 6.6C4 8 2.6 10.1 2 12c1 2.5 5 7 10 7 1.6 0 3.1-.4 4.4-1.1" />
+                            </svg>
+                          ) : (
+                            <svg className="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M2 12c1-2.5 5-7 10-7s9 4.5 10 7c-1 2.5-5 7-10 7S3 14.5 2 12z" />
+                              <circle cx="12" cy="12" r="3" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
                     </div>
                     {form.type !== 'mongodb' && (
                       <div className="sm:col-span-2">
@@ -1551,7 +1575,7 @@ export default function Connections() {
                     type="button"
                     title={`Open ${result.table}`}
                     aria-label={`Open ${result.table} in ${result.connectionName}`}
-                    onClick={() => navigate(`/connections/${result.connectionId}/db/${encodeURIComponent(result.database)}?table=${encodeURIComponent(result.table)}`)}
+                    onClick={() => openConnectionTab(`/connections/${result.connectionId}/db/${encodeURIComponent(result.database)}?table=${encodeURIComponent(result.table)}`)}
                     className="cx-icon-btn shrink-0"
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -1575,7 +1599,7 @@ export default function Connections() {
             </div>
             <p className="text-slate-800 font-bold mb-1">No connections yet</p>
             <p className="text-slate-500 text-sm mb-4">Add your first database connection to get started</p>
-            <button type="button" onClick={() => setShowForm(true)} className="cx-btn-primary">
+            <button type="button" onClick={() => { setShowForm(true); setShowConnectionPassword(false); }} className="cx-btn-primary">
               + Add Connection
             </button>
           </div>
@@ -1648,7 +1672,7 @@ export default function Connections() {
                 const menuOpen = openRowMenu === conn._id;
                 const databaseDetails = connectionDatabaseDetails[conn._id];
                 return (
-                  <div key={conn._id} className={`cx-row ${menuOpen ? 'is-menu-open' : ''}`} style={accentStyle(conn)} onClick={() => navigate(`/connections/${conn._id}`)}>
+                  <div key={conn._id} className={`cx-row ${menuOpen ? 'is-menu-open' : ''}`} style={accentStyle(conn)} onClick={() => openConnectionTab(`/connections/${conn._id}`)}>
                     <span className="cx-row-logo">
                       <EngineIcon type={conn.type} size={40} />
                       {conn.type === 'oracle' && <small>ORACLE</small>}
@@ -1687,7 +1711,7 @@ export default function Connections() {
                     </dl>
 
                     <div className="cx-row-actions" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" className="cx-row-view" onClick={() => navigate(`/connections/${conn._id}`)}>
+                      <button type="button" className="cx-row-view" onClick={() => openConnectionTab(`/connections/${conn._id}`)}>
                         Open
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
                       </button>
@@ -1715,7 +1739,7 @@ export default function Connections() {
                         {menuOpen && (
                           <div className="cx-row-menu" role="menu">
                             {tools.map((tool) => (
-                              <button key={tool.key} type="button" role="menuitem" style={{ '--t': tool.color }} onClick={() => navigate(tool.to)}>
+                              <button key={tool.key} type="button" role="menuitem" style={{ '--t': tool.color }} onClick={() => openConnectionTab(tool.to)}>
                                 <span className="cx-tool-icon">{renderToolIcon(tool)}</span>
                                 {tool.label}
                               </button>
@@ -1747,7 +1771,7 @@ export default function Connections() {
               return (
                 <div
                   key={conn._id}
-                  onClick={() => navigate(`/connections/${conn._id}`)}
+                  onClick={() => openConnectionTab(`/connections/${conn._id}`)}
                   className="cx-card"
                   style={{ '--delay': `${Math.min(index, 8) * 0.05}s`, ...accentStyle(conn) }}
                 >
@@ -1797,7 +1821,7 @@ export default function Connections() {
                         <button
                           key={tool.key}
                           type="button"
-                          onClick={() => navigate(tool.to)}
+                          onClick={() => openConnectionTab(tool.to)}
                           className="cx-tool"
                           style={{ '--t': tool.color }}
                           title={tool.title}

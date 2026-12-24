@@ -172,3 +172,16 @@ exports.cancelQueryJob = async (req, res) => {
     return res.status(500).json({ message: 'Could not cancel the query.' });
   }
 };
+
+exports.cancelQueryExecution = async (req, res) => {
+  try {
+    const cancelled = await cancelQueryExecution(req.params.executionId, req.user.id);
+    return res.status(cancelled ? 200 : 409).json({
+      cancelled,
+      ...(!cancelled ? { message: 'The query is no longer running or cannot be cancelled.' } : {}),
+    });
+  } catch (err) {
+    console.error('Could not cancel query execution:', err.message);
+    return res.status(500).json({ message: 'Could not cancel the query.' });
+  }
+};

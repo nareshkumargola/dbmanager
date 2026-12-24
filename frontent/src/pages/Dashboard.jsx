@@ -12,6 +12,7 @@ import AppSidebar from '../components/AppSidebar';
 import ConnectionPager, { RowsPerPage } from '../components/ConnectionPager';
 import useConnectionAlerts from '../hooks/useConnectionAlerts';
 import { CLOUD_PROVIDERS } from '../utils/cloudProviders';
+import { createConnectionTabId, withConnectionTabId } from '../utils/connectionTabs';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import './Dashboard.css';
 
@@ -107,6 +108,7 @@ export default function Dashboard() {
   const { user, updateUser } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const openConnectionTab = (to) => navigate(withConnectionTabId(to, createConnectionTabId()));
 
   // The URL decides which view is shown
   const activeTab = Object.keys(VIEW_PATHS).find((view) => VIEW_PATHS[view] === location.pathname) || 'connections';
@@ -694,7 +696,7 @@ export default function Dashboard() {
     else if (usageGroup === 'source') {
       setUsageSource(slice.key);
       setUsageGroup('connection');
-    } else navigate(`/connections/${slice.key}`);
+    } else openConnectionTab(`/connections/${slice.key}`);
   };
   const usageSliceAction = (slice) => {
     if (slice.isOther) return '';
@@ -1944,7 +1946,7 @@ export default function Dashboard() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => navigate(`/connections/${conn._id}`)}
+                                  onClick={() => openConnectionTab(`/connections/${conn._id}`)}
                                   className="group inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 px-3 text-[11px] font-bold text-white shadow-sm shadow-blue-600/20 transition-all duration-200 hover:-translate-y-0.5 hover:from-blue-700 hover:to-indigo-700 hover:shadow-md hover:shadow-blue-600/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 active:translate-y-0"
                                 >
                                   <span>Open</span>

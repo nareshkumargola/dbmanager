@@ -6,6 +6,7 @@ import ConnectionTabs from './ConnectionTabs';
 import useTheme from '../hooks/useTheme';
 import useConnectionAlerts from '../hooks/useConnectionAlerts';
 import { usePreviousPage } from '../utils/navHistory';
+import { createConnectionTabId, withConnectionTabId } from '../utils/connectionTabs';
 import './AppNavbar.css';
 
 const NO_CONNECTIONS = [];
@@ -30,6 +31,7 @@ export default function AppNavbar({
 }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const openConnectionTab = (to) => navigate(withConnectionTabId(to, createConnectionTabId()));
 
   // Back goes to the page the user actually came from in this tab. Opened directly or after a
   // reload there is no such page, so the page's own target (backTo) is used instead.
@@ -223,7 +225,7 @@ export default function AppNavbar({
                         type="button"
                         onClick={() => {
                           setNotificationsOpen(false);
-                          navigate(`/connections/${notification.connection}/monitor?tab=alerts`);
+                          openConnectionTab(`/connections/${notification.connection}/monitor?tab=alerts`);
                         }}
                         className={`w-full rounded-xl border-l-[3px] border px-3 py-2 text-left transition hover:translate-x-0.5 ${
                           notification.severity === 'critical'

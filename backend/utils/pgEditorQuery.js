@@ -6,7 +6,7 @@
 // the query, so the connection always comes back.
 
 const QUERY_TIMEOUT_SECONDS = Math.max(5, Number(process.env.QUERY_TIMEOUT_SECONDS) || 60);
-const MAX_RESULT_ROWS = 100;
+const MAX_RESULT_ROWS = 1000;
 const FETCH_RESULT_ROWS = MAX_RESULT_ROWS + 1;
 
 const addDefaultRowLimit = (query) => {
