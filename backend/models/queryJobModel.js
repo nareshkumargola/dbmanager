@@ -6,6 +6,7 @@ const queryJobSchema = new mongoose.Schema({
   target: { type: String, enum: ['connection', 'mysql', 'postgresql'], required: true },
   database: { type: String, default: null },
   query: { type: String, required: true, maxlength: 100000 },
+  queryAccessMode: { type: String, enum: ['read', 'readwrite'], default: 'read' },
   queryExecutionId: { type: String, required: true, unique: true },
   user: {
     id: { type: String, required: true },

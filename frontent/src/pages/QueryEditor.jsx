@@ -5,6 +5,7 @@ import API from '../api/axios';
 import Navbar from '../components/Navbar';
 import { useAuth } from '../context/AuthContext';
 import EditorThemeMenu from '../components/EditorThemeMenu';
+import FindReplacePanel from '../components/FindReplacePanel';
 import CopyButtonContent from '../components/CopyButtonContent';
 import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
@@ -20,7 +21,14 @@ import './ConnectionDashboard.css';
 import './QueryEditor.css';
 import EngineIcon from '../components/EngineIcon';
 import { cloudLabel } from '../utils/cloudProviders';
-import { createIndentKeyHandler, formatResultCell, formatSql } from '../utils/queryResults';
+import {
+  createIndentKeyHandler,
+  extractSelectedQuery,
+  formatPastedSql,
+  formatResultCell,
+  formatSql,
+  isReadOnlyQueryForAnalysis,
+} from '../utils/queryResults';
 
 const ENGINE_INFO = {
   mysql: { label: 'MySQL', color: '#0284c7', port: 3306 },
@@ -172,6 +180,7 @@ function QueryEditorContent({ user, location }) {
   };
   const [results, setResults] = useState([]);
   const [columns, setColumns] = useState([]);
+  const [resultDensity, setResultDensity] = useState('comfortable');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -201,6 +210,7 @@ function QueryEditorContent({ user, location }) {
   const [suggestions, setSuggestions] = useState([]);
   const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [showFindReplace, setShowFindReplace] = useState(false);
   const [dbTables, setDbTables] = useState([]);
   const suggestionReplacementRef = useRef({ start: 0, end: 0 });
 
@@ -503,17 +513,18 @@ function QueryEditorContent({ user, location }) {
     setIndexRecommendation(null);
     setLoading(true);
 
-    let queryToRun = queryOverride ?? query;
+    const editorQuery = textareaRef.current?.value ?? query;
+    let queryToRun = queryOverride ?? editorQuery;
     let isSelection = false;
 
     if (!forceRunAll && textareaRef.current) {
-      const start = textareaRef.current.selectionStart;
-      const end = textareaRef.current.selectionEnd;
-      const selectedText = query.substring(start, end).trim();
-      if (selectedText) {
-        queryToRun = selectedText;
-        isSelection = true;
-      }
+      const selected = extractSelectedQuery(
+        editorQuery,
+        textareaRef.current.selectionStart,
+        textareaRef.current.selectionEnd,
+      );
+      queryToRun = selected.query;
+      isSelection = selected.isSelection;
     }
 
     if (!queryToRun.trim()) {
@@ -754,21 +765,63 @@ function QueryEditorContent({ user, location }) {
     });
   };
 
+  const getSQLFormatType = () => {
+    if (executionMode === 'single') return connectionType;
+    const selectedTypes = selectedConnIds
+      .map(id => connections.find(connection => connection._id === id)?.type)
+      .filter(Boolean);
+    return selectedTypes.length > 0 && new Set(selectedTypes).size === 1 ? selectedTypes[0] : undefined;
+  };
+
   const formatSQLQuery = () => {
-    if (!query.trim()) return;
-    setQuery(formatSql(query));
+    const textarea = textareaRef.current;
+    const editorQuery = textarea?.value ?? query;
+    if (!editorQuery.trim()) return;
+    const formatType = getSQLFormatType();
+    if (formatType === 'mongodb') return;
+    try {
+      const formatted = formatSql(editorQuery, formatType);
+      setQuery(formatted);
+      if (textarea) {
+        window.setTimeout(() => {
+          textarea.focus();
+          textarea.setSelectionRange(formatted.length, formatted.length);
+        }, 0);
+      }
+      setMessage('');
+    } catch (err) {
+      console.error('Failed to format SQL:', err);
+      setMessage(`Could not format this SQL: ${err.message}`);
+    }
   };
 
   const runExplain = () => {
-    const explainType = executionMode === 'single'
-      ? connectionType
-      : connections.find(connection => connection._id === selectedConnIds[0])?.type;
-    if (!query.trim() || !explainType || explainType === 'mongodb') return;
-    const originalQuery = query;
-    const explainQuery = `${explainType === 'oracle' ? 'EXPLAIN PLAN FOR ' : 'EXPLAIN '}${query.trim()}`;
-    setQuery(explainQuery);
+    const explainType = getSQLFormatType();
+    const textarea = textareaRef.current;
+    const editorQuery = textarea?.value ?? query;
+    const selected = textarea
+      ? extractSelectedQuery(editorQuery, textarea.selectionStart, textarea.selectionEnd)
+      : { query: editorQuery, isSelection: false };
+    if (!selected.query.trim() || !explainType || explainType === 'mongodb') return;
+    const explainQuery = `${explainType === 'oracle' ? 'EXPLAIN PLAN FOR ' : 'EXPLAIN '}${selected.query.trim()}`;
     runQuery(true, explainQuery);
-    setQuery(originalQuery);
+  };
+
+  const runExplainAnalyze = () => {
+    if (getSQLFormatType() !== 'postgresql') return;
+    const textarea = textareaRef.current;
+    const editorQuery = textarea?.value ?? query;
+    const selected = textarea
+      ? extractSelectedQuery(editorQuery, textarea.selectionStart, textarea.selectionEnd)
+      : { query: editorQuery, isSelection: false };
+    const statement = selected.query.trim();
+    if (!isReadOnlyQueryForAnalysis(statement)) {
+      setError('Analyze is available only for a single read-only SELECT or CTE query.');
+      return;
+    }
+    if (!window.confirm('EXPLAIN ANALYZE executes this query (or selection) and may take as long as the query itself. SQL functions can also have side effects. Continue?')) return;
+    const explainQuery = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement.replace(/;+\s*$/, '')}`;
+    runQuery(true, explainQuery);
   };
 
   const handleSaveScript = async () => {
@@ -847,6 +900,32 @@ function QueryEditorContent({ user, location }) {
         setShowSuggestions(false);
       }
     }
+  };
+
+  const handleTextareaPaste = (event) => {
+    if (connectionType === 'mongodb') return;
+    const pastedText = event.clipboardData?.getData('text/plain') || '';
+    let formattedText;
+    try {
+      formattedText = formatPastedSql(pastedText, connectionType);
+    } catch (err) {
+      console.error('Failed to format pasted SQL:', err);
+      setMessage(`Could not format pasted SQL; the original text will be pasted. ${err.message}`);
+      return;
+    }
+    if (formattedText === pastedText) return;
+
+    event.preventDefault();
+    const textarea = event.currentTarget;
+    const { selectionStart, selectionEnd } = textarea;
+    const nextValue = `${textarea.value.slice(0, selectionStart)}${formattedText}${textarea.value.slice(selectionEnd)}`;
+    setQuery(nextValue);
+    setShowSuggestions(false);
+    window.setTimeout(() => {
+      textarea.focus();
+      const cursor = selectionStart + formattedText.length;
+      textarea.setSelectionRange(cursor, cursor);
+    }, 0);
   };
 
   const selectSuggestion = (selectedToken) => {
@@ -1045,8 +1124,11 @@ function QueryEditorContent({ user, location }) {
   // Keyboard shortcut — Ctrl+Enter se query run / Auto-complete handles
   const handleCopyQueryText = async () => {
     const textarea = textareaRef.current;
-    const selected = textarea ? query.substring(textarea.selectionStart, textarea.selectionEnd).trim() : '';
-    const textToCopy = selected || query;
+    const editorQuery = textarea?.value ?? query;
+    const selected = textarea
+      ? editorQuery.substring(textarea.selectionStart, textarea.selectionEnd).trim()
+      : '';
+    const textToCopy = selected || editorQuery;
     if (!textToCopy.trim()) {
       setError('Nothing to copy — the editor is empty.');
       return;
@@ -1059,11 +1141,12 @@ function QueryEditorContent({ user, location }) {
   const toggleLineComment = () => {
     const textarea = textareaRef.current;
     if (!textarea) return;
+    const editorQuery = textarea.value;
     const { selectionStart, selectionEnd } = textarea;
-    const blockStart = query.lastIndexOf('\n', selectionStart - 1) + 1;
-    const nextBreak = query.indexOf('\n', selectionEnd);
-    const blockEnd = nextBreak === -1 ? query.length : nextBreak;
-    const lines = query.slice(blockStart, blockEnd).split('\n');
+    const blockStart = editorQuery.lastIndexOf('\n', selectionStart - 1) + 1;
+    const nextBreak = editorQuery.indexOf('\n', selectionEnd);
+    const blockEnd = nextBreak === -1 ? editorQuery.length : nextBreak;
+    const lines = editorQuery.slice(blockStart, blockEnd).split('\n');
     const commentMark = connectionType === 'mongodb' ? '//' : '--';
     const allCommented = lines.every((line) => !line.trim() || line.trimStart().startsWith(commentMark));
     const updated = lines.map((line) => {
@@ -1071,13 +1154,18 @@ function QueryEditorContent({ user, location }) {
       if (!allCommented) return `${commentMark} ${line}`;
       return line.replace(new RegExp(`^(\\s*)${commentMark}\\s?`), '$1');
     }).join('\n');
-    setQuery(query.slice(0, blockStart) + updated + query.slice(blockEnd));
+    setQuery(editorQuery.slice(0, blockStart) + updated + editorQuery.slice(blockEnd));
     requestAnimationFrame(() => {
       textarea.focus();
       textarea.setSelectionRange(blockStart, blockStart + updated.length);
     });
   };
   const handleKeyDown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      setShowFindReplace(true);
+      return;
+    }
     if (showSuggestions && suggestions.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1089,7 +1177,7 @@ function QueryEditorContent({ user, location }) {
         setSelectedSuggestionIdx(prev => (prev - 1 + suggestions.length) % suggestions.length);
         return;
       }
-      if (e.key === 'Tab' || e.key === 'Enter') {
+      if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
         selectSuggestion(suggestions[selectedSuggestionIdx] ?? suggestions[0]);
@@ -1610,11 +1698,19 @@ function QueryEditorContent({ user, location }) {
 
             {/* Tools */}
             <div className="flex items-center gap-1.5 flex-wrap justify-end">
-              <button type="button" onClick={formatSQLQuery} disabled={!query.trim()} title="Beautify / format SQL" className="cd-qe-tool">
+              <button type="button" onClick={formatSQLQuery} disabled={!query.trim() || getSQLFormatType() === 'mongodb'} title="Beautify / format SQL" className="cd-qe-tool">
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M4 6h16M4 12h10M4 18h13" />
                 </svg>
                 Beautify
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFindReplace(previous => !previous)}
+                title="Find and replace in query (Ctrl+Shift+H)"
+                className={`cd-qe-tool ${showFindReplace ? 'is-active' : ''}`}
+              >
+                Find / Replace
               </button>
               {(executionMode === 'single'
                 ? connectionType && connectionType !== 'mongodb'
@@ -1627,6 +1723,17 @@ function QueryEditorContent({ user, location }) {
                     <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" />
                   </svg>
                   Explain
+                </button>
+              )}
+              {getSQLFormatType() === 'postgresql' && (
+                <button
+                  type="button"
+                  onClick={runExplainAnalyze}
+                  disabled={!query.trim() || loading}
+                  title="Run PostgreSQL EXPLAIN ANALYZE with actual timing and buffer usage"
+                  className="cd-qe-tool"
+                >
+                  Analyze
                 </button>
               )}
               <button
@@ -1666,6 +1773,17 @@ function QueryEditorContent({ user, location }) {
             </div>
           </div>
 
+          {showFindReplace && (
+            <div className="mb-3">
+              <FindReplacePanel
+                query={query}
+                onChange={setQuery}
+                textareaRef={textareaRef}
+                onClose={() => setShowFindReplace(false)}
+              />
+            </div>
+          )}
+
           <div className="flex gap-4 items-start relative mb-4">
             {/* Main editor box */}
             <div className="flex-1 min-w-0">
@@ -1692,6 +1810,7 @@ function QueryEditorContent({ user, location }) {
                     ref={textareaRef}
                     value={query}
                     onChange={(e) => handleTextareaChange(e.target.value)}
+                    onPaste={handleTextareaPaste}
                     onKeyDown={handleKeyDown}
                     onScroll={handleScroll}
                     placeholder="Write your query — press Ctrl+Enter to run, Ctrl+/ to comment/uncomment"
@@ -2078,11 +2197,25 @@ function QueryEditorContent({ user, location }) {
 
                   {/* If Success with Tabular Data Rows */}
                   {activeTarget.status === 'success' && activeTarget.results?.length > 0 && (
-                    <div className="aq-data">
+                    <div className={`aq-data ${resultDensity === 'compact' ? 'is-compact' : ''}`}>
                       <div className="aq-data-head">
                         <span>{activeTarget.results.length} row{activeTarget.results.length !== 1 ? 's' : ''} returned</span>
                         {activeTarget.truncated && <small>Want more? Increase your query row limit.</small>}
-                        <span className="font-mono">{activeTarget.executionTime} ms</span>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="cd-seg" role="group" aria-label="Query result row density">
+                            {[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([value, label]) => (
+                              <button
+                                key={value}
+                                type="button"
+                                onClick={() => setResultDensity(value)}
+                                className={resultDensity === value ? 'is-active' : ''}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          <span className="font-mono">{activeTarget.executionTime} ms</span>
+                        </div>
                       </div>
                       <div className="overflow-x-auto max-h-[450px]">
                         <table className="aq-table w-full text-left">
@@ -2123,10 +2256,22 @@ function QueryEditorContent({ user, location }) {
         {/* Results Table (Single Mode) */}
         {executionMode === 'single' && results.length > 0 && (
           <div className="cd-panel bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm animate-fadeIn">
-            <div className="px-4 py-3 border-b border-gray-100">
+            <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between flex-wrap gap-3">
               <p className="text-sm font-medium text-gray-700">
                 Results — {results.length} rows
               </p>
+              <div className="cd-seg" role="group" aria-label="Query result row density">
+                {[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setResultDensity(value)}
+                    className={resultDensity === value ? 'is-active' : ''}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -2137,7 +2282,7 @@ function QueryEditorContent({ user, location }) {
                     {columns.map((col, i) => (
                       <th
                         key={i}
-                        className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap"
+                        className={`px-4 ${resultDensity === 'compact' ? 'py-1.5 text-[10px]' : 'py-3 text-xs'} text-left font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap`}
                       >
                         {col}
                       </th>
@@ -2152,7 +2297,7 @@ function QueryEditorContent({ user, location }) {
                       {columns.map((col, j) => (
                         <td
                           key={j}
-                          className="px-4 py-3 text-gray-700 max-w-[360px] font-mono"
+                          className={`px-4 ${resultDensity === 'compact' ? 'py-1.5 text-[11px]' : 'py-3 text-sm'} text-gray-700 max-w-[360px] font-mono`}
                         >
                           {row[col] === null ? (
                             <span className="text-gray-300 italic">null</span>

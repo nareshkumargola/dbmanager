@@ -37,7 +37,7 @@ export const isBackgroundQuery = (query) => {
       break;
     }
   }
-  return /^(SELECT|WITH|SHOW|EXPLAIN|DESC|DESCRIBE|VALUES)\b/i.test(clean)
+  return /^(SELECT|WITH|SHOW|EXPLAIN|DESC|DESCRIBE|VALUES|CALL|EXEC(?:UTE)?|DO|BEGIN|DECLARE)\b/i.test(clean)
     || /^db\.(?:getCollection\(['"][^'"]+['"]\)|[a-zA-Z0-9_-]+)\.(?:find|findOne|countDocuments|count|aggregate|distinct)\s*\(/i.test(clean)
     || /^\{[\s\S]*\}$/.test(clean);
 };

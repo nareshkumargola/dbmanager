@@ -62,6 +62,8 @@ const buildRequest = (job) => {
       ...(connectionId && job.target !== 'connection' ? { connectionId } : {}),
     },
     body: { query: job.query, queryExecutionId: job.queryExecutionId, database: job.database },
+    backgroundQuery: true,
+    backgroundQueryAccessMode: job.queryAccessMode || 'read',
     user: { ...job.user, id: String(job.createdBy) },
     app,
     ip: 'background-query-worker',

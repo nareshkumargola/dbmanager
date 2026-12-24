@@ -6,6 +6,13 @@
 // the query, so the connection always comes back.
 
 const QUERY_TIMEOUT_SECONDS = Math.max(5, Number(process.env.QUERY_TIMEOUT_SECONDS) || 60);
+const BACKGROUND_QUERY_TIMEOUT_SECONDS = Math.max(
+  QUERY_TIMEOUT_SECONDS,
+  Number(process.env.BACKGROUND_QUERY_TIMEOUT_SECONDS) || 300,
+);
+const getQueryTimeoutSeconds = (background = false) => (
+  background ? BACKGROUND_QUERY_TIMEOUT_SECONDS : QUERY_TIMEOUT_SECONDS
+);
 const MAX_RESULT_ROWS = 1000;
 const FETCH_RESULT_ROWS = MAX_RESULT_ROWS + 1;
 
@@ -208,6 +215,8 @@ module.exports = {
   toEditorResult,
   poolState,
   QUERY_TIMEOUT_SECONDS,
+  BACKGROUND_QUERY_TIMEOUT_SECONDS,
+  getQueryTimeoutSeconds,
   MAX_RESULT_ROWS,
   cancelPgQuery,
 };

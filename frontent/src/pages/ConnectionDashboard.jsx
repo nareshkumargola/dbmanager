@@ -5,6 +5,7 @@ import SlowQueryPanel from '../components/SlowQueryPanel';
 // import Navbar from '../components/Navbar';
 import AuditLogsPanel from '../components/AuditLogsPanel';
 import Toast from '../components/Toast';
+import FindReplacePanel from '../components/FindReplacePanel';
 import { useAuth } from '../context/AuthContext';
 import './ConnectionDashboard.css';
 import EditorThemeMenu from '../components/EditorThemeMenu';
@@ -13,7 +14,15 @@ import useEditorAppearance from '../hooks/useEditorAppearance';
 import { copyToClipboard } from '../utils/clipboard';
 import OverviewTrend from '../components/OverviewTrend';
 import EngineIcon from '../components/EngineIcon';
-import { createIndentKeyHandler, extractSimpleSelectTable, formatResultCell, formatSql } from '../utils/queryResults';
+import {
+  createIndentKeyHandler,
+  extractSelectedQuery,
+  extractSimpleSelectTable,
+  formatPastedSql,
+  formatResultCell,
+  formatSql,
+  isReadOnlyQueryForAnalysis,
+} from '../utils/queryResults';
 import {
   cancelQueryExecution,
   cancelQueryJob,
@@ -422,6 +431,7 @@ export default function ConnectionDashboard() {
   // Output Dataset Table Pagination & Column Sorting States
   const [resultPage, setResultPage] = useState(1);
   const [resultRowsPerPage, setResultRowsPerPage] = useState(250);
+  const [queryResultDensity, setQueryResultDensity] = useState('comfortable');
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState(null); // 'asc' | 'desc' | null
 
@@ -563,6 +573,7 @@ export default function ConnectionDashboard() {
   const [suggestionsActiveIndex, setSuggestionsActiveIndex] = useState(0);
   const [suggestionsPosition, setSuggestionsPosition] = useState({ top: 0, left: 0 });
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [showFindReplace, setShowFindReplace] = useState(false);
   const suggestionReplacementRef = useRef({ start: 0, end: 0 });
 
   const sqlKeywords = [
@@ -583,23 +594,53 @@ export default function ConnectionDashboard() {
   };
 
   const formatSQLQuery = () => {
-    if (!query || !query.trim() || dbType === 'mongodb') return;
-    setQuery(formatSql(query));
+    const textarea = isQueryMaximized ? fullscreenTextareaRef.current : textareaRef.current;
+    const editorQuery = textarea?.value ?? query;
+    if (!editorQuery || !editorQuery.trim() || dbType === 'mongodb') return;
+    try {
+      const formatted = formatSql(editorQuery, dbType);
+      setQuery(formatted);
+      if (textarea) {
+        window.setTimeout(() => {
+          textarea.focus();
+          textarea.setSelectionRange(formatted.length, formatted.length);
+        }, 0);
+      }
+      setQueryMsg('');
+    } catch (err) {
+      console.error('Failed to format SQL:', err);
+      setQueryMsg(`Could not format this SQL: ${err.message}`);
+    }
   };
 
   const runExplain = () => {
-    if (!query || !query.trim()) return;
+    const textarea = isQueryMaximized ? fullscreenTextareaRef.current : textareaRef.current;
+    const editorQuery = textarea?.value ?? query;
+    const selected = textarea
+      ? extractSelectedQuery(editorQuery, textarea.selectionStart, textarea.selectionEnd)
+      : { query: editorQuery, isSelection: false };
+    if (!selected.query.trim()) return;
     let explainPrefix = 'EXPLAIN ';
     if (dbType === 'oracle') {
       explainPrefix = 'EXPLAIN PLAN FOR ';
     }
-    const explainQuery = explainPrefix + query.trim();
-    const originalQuery = query;
-    setQuery(explainQuery);
-    setTimeout(() => {
-      runQuery(true);
-      setQuery(originalQuery);
-    }, 100);
+    runQuery(true, explainPrefix + selected.query.trim());
+  };
+
+  const runExplainAnalyze = () => {
+    if (dbType !== 'postgresql') return;
+    const textarea = isQueryMaximized ? fullscreenTextareaRef.current : textareaRef.current;
+    const editorQuery = textarea?.value ?? query;
+    const selected = textarea
+      ? extractSelectedQuery(editorQuery, textarea.selectionStart, textarea.selectionEnd)
+      : { query: editorQuery, isSelection: false };
+    const statement = selected.query.trim();
+    if (!isReadOnlyQueryForAnalysis(statement)) {
+      setQueryError('Analyze is available only for a single read-only SELECT or CTE query.');
+      return;
+    }
+    if (!window.confirm('EXPLAIN ANALYZE executes this query (or selection) and may take as long as the query itself. SQL functions can also have side effects. Continue?')) return;
+    runQuery(true, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement.replace(/;+\s*$/, '')}`);
   };
 
   const exportResults = (formatType) => {
@@ -794,6 +835,32 @@ export default function ConnectionDashboard() {
     setShowSuggestions(false);
   };
 
+  const handleEditorPaste = (event) => {
+    if (dbType === 'mongodb') return;
+    const pastedText = event.clipboardData?.getData('text/plain') || '';
+    let formattedText;
+    try {
+      formattedText = formatPastedSql(pastedText, dbType);
+    } catch (err) {
+      console.error('Failed to format pasted SQL:', err);
+      setQueryMsg(`Could not format pasted SQL; the original text will be pasted. ${err.message}`);
+      return;
+    }
+    if (formattedText === pastedText) return;
+
+    event.preventDefault();
+    const textarea = event.currentTarget;
+    const { selectionStart, selectionEnd } = textarea;
+    const nextValue = `${textarea.value.slice(0, selectionStart)}${formattedText}${textarea.value.slice(selectionEnd)}`;
+    setQuery(nextValue);
+    setShowSuggestions(false);
+    window.setTimeout(() => {
+      textarea.focus();
+      const cursor = selectionStart + formattedText.length;
+      textarea.setSelectionRange(cursor, cursor);
+    }, 0);
+  };
+
   const insertSuggestion = (textareaRefToUse, selectedSuggestionOverride) => {
     const textarea = textareaRefToUse.current;
     if (!textarea || suggestions.length === 0) return;
@@ -814,9 +881,9 @@ export default function ConnectionDashboard() {
 
   const handleCopyQueryText = async (textareaRefToUse) => {
     const textarea = textareaRefToUse?.current;
-    let textToCopy = query;
+    let textToCopy = textarea?.value ?? query;
     if (textarea) {
-      const selected = query.substring(textarea.selectionStart, textarea.selectionEnd).trim();
+      const selected = textarea.value.substring(textarea.selectionStart, textarea.selectionEnd).trim();
       if (selected) textToCopy = selected;
     }
 
@@ -855,6 +922,11 @@ export default function ConnectionDashboard() {
   };
 
   const handleEditorKeyDown = (e, textareaRefToUse) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      setShowFindReplace(true);
+      return;
+    }
     if (e.ctrlKey && e.key === 'Enter') {
       e.preventDefault();
       setShowSuggestions(false);
@@ -873,7 +945,7 @@ export default function ConnectionDashboard() {
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSuggestionsActiveIndex(prev => (prev - 1 + suggestions.length) % suggestions.length);
-      } else if (e.key === 'Enter' || e.key === 'Tab') {
+      } else if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
         e.stopPropagation();
         insertSuggestion(textareaRefToUse);
@@ -1874,30 +1946,19 @@ export default function ConnectionDashboard() {
   };
 
   const runQuery = async (forceRunAll = false, overrideQuery = null) => {
-    let queryToRun = typeof overrideQuery === 'string' ? overrideQuery : query;
+    const activeTextarea = isQueryMaximized ? fullscreenTextareaRef.current : textareaRef.current;
+    const editorQuery = activeTextarea?.value ?? query;
+    let queryToRun = typeof overrideQuery === 'string' ? overrideQuery : editorQuery;
     let isSelection = false;
 
-    // Check if fullscreen editor is open and has selection
-    if (typeof overrideQuery === 'string') {
-      // Run exactly the given text
-    } else if (!forceRunAll && isQueryMaximized && fullscreenTextareaRef.current) {
-      const start = fullscreenTextareaRef.current.selectionStart;
-      const end = fullscreenTextareaRef.current.selectionEnd;
-      const selectedText = query.substring(start, end).trim();
-      if (selectedText) {
-        queryToRun = selectedText;
-        isSelection = true;
-      }
-    }
-    // Check if inline editor has selection
-    else if (!forceRunAll && textareaRef.current) {
-      const start = textareaRef.current.selectionStart;
-      const end = textareaRef.current.selectionEnd;
-      const selectedText = query.substring(start, end).trim();
-      if (selectedText) {
-        queryToRun = selectedText;
-        isSelection = true;
-      }
+    if (typeof overrideQuery !== 'string' && !forceRunAll && activeTextarea) {
+      const selected = extractSelectedQuery(
+        editorQuery,
+        activeTextarea.selectionStart,
+        activeTextarea.selectionEnd,
+      );
+      queryToRun = selected.query;
+      isSelection = selected.isSelection;
     }
 
     if (!queryToRun.trim()) return;
@@ -1988,6 +2049,15 @@ export default function ConnectionDashboard() {
       finishQueryRun(runTabId, executionId);
       setQueryLoading(false, runTabId);
     }
+  };
+
+  const runSelectedQuery = () => {
+    const textarea = isQueryMaximized ? fullscreenTextareaRef.current : textareaRef.current;
+    if (!textarea || !extractSelectedQuery(textarea.value, textarea.selectionStart, textarea.selectionEnd).isSelection) {
+      setQueryError('Select SQL text in the editor before running a selection.');
+      return;
+    }
+    return runQuery(false);
   };
 
   // Puts the corrected text in the editor (or just runs it, for a selection) and runs it
@@ -2237,6 +2307,7 @@ export default function ConnectionDashboard() {
         return {
           table: t.table || t.tableName || t.name,
           rows: Number(t.rows ?? 0),
+          rowsExact: t.rowsExact,
           sizeMB: sz,
           sizeFormatted: `${sz >= 1024 ? (sz / 1024).toFixed(2) + ' GB' : sz.toFixed(2) + ' MB'}`,
         };
@@ -2549,6 +2620,18 @@ export default function ConnectionDashboard() {
                           </div>
 
                           <div className="flex items-center gap-4 flex-wrap">
+                            <div className="cd-seg" role="group" aria-label="Query result row density">
+                              {[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([value, label]) => (
+                                <button
+                                  key={value}
+                                  type="button"
+                                  onClick={() => setQueryResultDensity(value)}
+                                  className={queryResultDensity === value ? 'is-active' : ''}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
                             {/* TOP PAGINATION CONTROLS */}
                             {totalResultRows > 0 && (
                               <div className="flex items-center gap-3">
@@ -2639,7 +2722,7 @@ export default function ConnectionDashboard() {
                                     <th
                                       key={i}
                                       onClick={() => handleHeaderSort(col)}
-                                      className="px-4 py-3 text-xs font-bold text-gray-600 uppercase whitespace-nowrap cursor-pointer hover:bg-gray-100 hover:text-gray-900 transition-colors"
+                                      className={`px-4 ${queryResultDensity === 'compact' ? 'py-1.5 text-[10px]' : 'py-3 text-xs'} font-bold text-gray-600 uppercase whitespace-nowrap cursor-pointer hover:bg-gray-100 hover:text-gray-900 transition-colors`}
                                       title={`Click to sort by ${col}`}
                                     >
                                       <div className="flex items-center gap-1.5">
@@ -2653,30 +2736,30 @@ export default function ConnectionDashboard() {
                                     </th>
                                   );
                                 })}
-                                <th className="px-4 py-3 text-right text-xs font-bold text-gray-600 uppercase whitespace-nowrap">
+                                <th className={`px-4 ${queryResultDensity === 'compact' ? 'py-1.5 text-[10px]' : 'py-3 text-xs'} text-right font-bold text-gray-600 uppercase whitespace-nowrap`}>
                                   Action
                                 </th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-gray-100 font-mono text-xs">
+                            <tbody className={`divide-y divide-gray-100 font-mono ${queryResultDensity === 'compact' ? 'text-[10px]' : 'text-xs'}`}>
                               {paginatedQueryResults.map((row, i) => (
                                 <tr key={i} className="hover:bg-gray-50/80 transition-colors">
                                   {queryColumns.map((col, j) => (
-                                    <td key={j} className="px-4 py-3 text-gray-700 max-w-[360px]">
+                                    <td key={j} className={`px-4 ${queryResultDensity === 'compact' ? 'py-1.5' : 'py-3'} text-gray-700 max-w-[360px]`}>
                                       {row[col] === null ? (
-                                        <span className="text-gray-300 italic font-sans text-[11px]">null</span>
+                                        <span className={`text-gray-300 italic font-sans ${queryResultDensity === 'compact' ? 'text-[9px]' : 'text-[11px]'}`}>null</span>
                                       ) : typeof row[col] === 'object' ? (
                                         <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words" title={formatResultCell(row[col])}>{formatResultCell(row[col])}</pre>
                                       ) : String(row[col])}
                                     </td>
                                   ))}
-                                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                                  <td className={`px-4 ${queryResultDensity === 'compact' ? 'py-1.5' : 'py-3'} text-right whitespace-nowrap`}>
                                     <button
                                       type="button"
                                       onClick={() => openInNewQueryTab(getInsertCopyCommand(row), 'Insert Copy Command')}
                                       disabled={!getInsertTarget()}
                                       title={getInsertTarget() ? 'Generate an INSERT for this result row' : 'Row INSERT needs a single source table'}
-                                      className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap"
+                                      className={`px-2.5 ${queryResultDensity === 'compact' ? 'py-1 text-[9px]' : 'py-1.5 text-[10px]'} bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg transition cursor-pointer whitespace-nowrap`}
                                     >
                                       Insert Copy Command
                                     </button>
@@ -2828,7 +2911,7 @@ export default function ConnectionDashboard() {
                 const isExpanded = expandedDbs[db] !== undefined ? expandedDbs[db] : isSelected;
                 const objectCounts = isSelected ? (objects?.result || {}) : {};
                 const getObjectCount = (value) => (Array.isArray(value) ? value.length : Number(value || 0));
-                const tablesCount = getObjectCount(objectCounts.totalTables ?? objectCounts.tables ?? objectCounts.collections) || (tables?.length || 0);
+                const tablesCount = Number(objectCounts.totalTables ?? 0);
                 const viewsCount = getObjectCount(objectCounts.views);
                 const proceduresCount = getObjectCount(objectCounts.procedures);
                 const functionsCount = getObjectCount(objectCounts.functions);
@@ -3605,7 +3688,7 @@ export default function ConnectionDashboard() {
 
                                 {/* Rows */}
                                 <td className="px-3.5 py-3 font-mono text-slate-600 text-xs">
-                                  {Number(t.rows || 0).toLocaleString()}
+                                  {t.rowsExact === false ? '~' : ''}{Number(t.rows || 0).toLocaleString()}
                                 </td>
 
                                 {/* Size */}
@@ -5421,11 +5504,19 @@ export default function ConnectionDashboard() {
 
                         <span className="cd-qe-divider" />
 
-                        <button type="button" onClick={formatSQLQuery} title="Beautify / format SQL" className="cd-qe-tool">
+                        <button type="button" onClick={formatSQLQuery} disabled={!query.trim() || dbType === 'mongodb'} title="Beautify / format SQL" className="cd-qe-tool">
                           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="M4 6h16M4 12h10M4 18h13" />
                           </svg>
                           Beautify
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowFindReplace(previous => !previous)}
+                          title="Find and replace in query (Ctrl+Shift+H)"
+                          className={`cd-qe-tool ${showFindReplace ? 'is-active' : ''}`}
+                        >
+                          Find / Replace
                         </button>
                         {dbType !== 'mongodb' && (
                           <button
@@ -5439,6 +5530,17 @@ export default function ConnectionDashboard() {
                               <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" />
                             </svg>
                             Explain
+                          </button>
+                        )}
+                        {dbType === 'postgresql' && (
+                          <button
+                            type="button"
+                            onClick={runExplainAnalyze}
+                            disabled={queryLoading || !query.trim()}
+                            title="Run PostgreSQL EXPLAIN ANALYZE with actual timing and buffer usage"
+                            className="cd-qe-tool"
+                          >
+                            Analyze
                           </button>
                         )}
                         <button
@@ -5482,6 +5584,17 @@ export default function ConnectionDashboard() {
                       </div>
                     </div>
 
+                    {showFindReplace && !isQueryMaximized && (
+                      <div className="mb-3">
+                        <FindReplacePanel
+                          query={query}
+                          onChange={setQuery}
+                          textareaRef={textareaRef}
+                          onClose={() => setShowFindReplace(false)}
+                        />
+                      </div>
+                    )}
+
                     <div className="flex gap-4 items-start relative mb-4">
                       {/* Left Side: Main Editor Box */}
                       <div className="flex-1 min-w-0">
@@ -5514,6 +5627,7 @@ export default function ConnectionDashboard() {
                               ref={textareaRef}
                               value={query}
                               onChange={e => handleEditorChange(e, textareaRef)}
+                              onPaste={handleEditorPaste}
                               onKeyDown={e => handleEditorKeyDown(e, textareaRef)}
                               onScroll={handleScroll}
                               placeholder={
@@ -5568,9 +5682,9 @@ export default function ConnectionDashboard() {
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => runQuery(false)}
+                                onClick={() => runQuery(true)}
                                 disabled={queryLoading || !query.trim()}
-                                title="Run query (Ctrl+Enter)"
+                                title="Run the entire editor query"
                                 className="cd-btn !h-10 !px-5"
                               >
                                 {queryLoading ? (
@@ -5584,9 +5698,10 @@ export default function ConnectionDashboard() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => runQuery(false)}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={runSelectedQuery}
                                 disabled={queryLoading || !query.trim()}
-                                title="Run the selected text or the statement at the cursor (Ctrl+Enter)"
+                                title="Run only the selected SQL text"
                                 className="cd-btn-outline !h-10"
                               >
                                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -5694,10 +5809,22 @@ export default function ConnectionDashboard() {
                               <button
                                 type="button"
                                 onClick={formatSQLQuery}
+                                disabled={!query.trim() || dbType === 'mongodb'}
                                 title="Beautify / Format SQL (Clean layout)"
                                 className="px-2.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold rounded-lg transition flex items-center gap-1 shadow-3xs"
                               >
                                 <span>🧹</span> Beautify
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowFindReplace(previous => !previous)}
+                                title="Find and replace in query (Ctrl+Shift+H)"
+                                className={`px-2.5 py-1.5 border text-xs font-bold rounded-lg transition ${showFindReplace
+                                  ? 'border-teal-500 bg-teal-50 text-teal-800'
+                                  : 'border-gray-200 bg-white hover:bg-gray-50 text-gray-700'
+                                  }`}
+                              >
+                                Find / Replace
                               </button>
                               {dbType !== 'mongodb' && (
                                 <button
@@ -5708,6 +5835,17 @@ export default function ConnectionDashboard() {
                                   className="px-2.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-[#0d9da4] text-xs font-bold rounded-lg transition flex items-center gap-1 shadow-3xs disabled:opacity-50"
                                 >
                                   <span>🔍</span> Explain Plan
+                                </button>
+                              )}
+                              {dbType === 'postgresql' && (
+                                <button
+                                  type="button"
+                                  onClick={runExplainAnalyze}
+                                  disabled={queryLoading || !query.trim()}
+                                  title="Run PostgreSQL EXPLAIN ANALYZE with actual timing and buffer usage"
+                                  className="px-2.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-amber-700 text-xs font-bold rounded-lg transition flex items-center gap-1 shadow-3xs disabled:opacity-50"
+                                >
+                                  Analyze
                                 </button>
                               )}
                               <button
@@ -5761,6 +5899,16 @@ export default function ConnectionDashboard() {
 
                           {/* Editor Body */}
                           <div className="flex-1 p-5 bg-gray-50/50 flex flex-col min-h-0">
+                            {showFindReplace && (
+                              <div className="mb-3">
+                                <FindReplacePanel
+                                  query={query}
+                                  onChange={setQuery}
+                                  textareaRef={fullscreenTextareaRef}
+                                  onClose={() => setShowFindReplace(false)}
+                                />
+                              </div>
+                            )}
                             {/* With output to show, the editor keeps 45% of the height and the output scrolls below */}
                             <div className={`${hasQueryOutput ? 'basis-[45%] grow-0 shrink-0' : 'flex-1'} flex gap-4 items-stretch min-h-0`}>
                               {/* Left Side: Fullscreen Editor Panel */}
@@ -5829,6 +5977,7 @@ export default function ConnectionDashboard() {
                                     ref={fullscreenTextareaRef}
                                     value={query}
                                     onChange={e => handleEditorChange(e, fullscreenTextareaRef)}
+                                    onPaste={handleEditorPaste}
                                     onKeyDown={e => {
                                       handleEditorKeyDown(e, fullscreenTextareaRef);
                                       if (!showSuggestions && e.key === 'Escape') {

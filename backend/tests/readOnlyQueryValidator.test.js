@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { validateQueryPermissions } = require('../utils/readOnlyQueryValidator');
+const { validateQueryPermissions, getEffectiveAccessMode } = require('../utils/readOnlyQueryValidator');
 
 const readUser = { id: 'user-1', role: 'user' };
 
@@ -70,6 +70,19 @@ test('rejects read queries that write results or acquire row locks', () => {
   }
 });
 
+test('allows stored procedure calls only when the effective database access is readwrite', () => {
+  const query = 'CALL refresh_stock_report()';
+  const allowedConnections = [{
+    connectionId: 'connection-1',
+    databaseModes: { stock: 'read' },
+  }];
+  const user = { id: 'user-1', role: 'readwrite', accessMode: 'readwrite', allowedConnections };
+
+  assert.equal(getEffectiveAccessMode(user, 'stock', 'connection-1', 'readwrite'), 'read');
+  assert.equal(validateQueryPermissions(query, user, 'mysql', 'stock', 'connection-1', 'readwrite').isAllowed, false);
+  assert.equal(validateQueryPermissions(query, user, 'mysql', 'other', 'connection-1', 'readwrite').isAllowed, true);
+});
+
 test('allows Oracle EXPLAIN PLAN only for read statements', () => {
   const allowed = validateQueryPermissions(
     'EXPLAIN PLAN FOR SELECT * FROM orders',
@@ -90,4 +103,35 @@ test('allows Oracle EXPLAIN PLAN only for read statements', () => {
 
   assert.equal(allowed.isAllowed, true);
   assert.equal(rejected.isAllowed, false);
+});
+
+test('allows PostgreSQL EXPLAIN ANALYZE options only for read statements', () => {
+  const allowed = validateQueryPermissions(
+    'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM orders',
+    readUser,
+    'postgresql',
+    'app',
+    null,
+    'read'
+  );
+  const rejectedWrite = validateQueryPermissions(
+    'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) DELETE FROM orders',
+    readUser,
+    'postgresql',
+    'app',
+    null,
+    'read'
+  );
+  const rejectedCteWrite = validateQueryPermissions(
+    'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) WITH removed AS (DELETE FROM orders RETURNING *) SELECT * FROM removed',
+    readUser,
+    'postgresql',
+    'app',
+    null,
+    'read'
+  );
+
+  assert.equal(allowed.isAllowed, true);
+  assert.equal(rejectedWrite.isAllowed, false);
+  assert.equal(rejectedCteWrite.isAllowed, false);
 });

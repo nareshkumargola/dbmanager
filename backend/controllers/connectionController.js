@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Connection = require('../models/connectionModel');
 const { getConnection, testConnection, closeConnection, CONNECT_TIMEOUT_MS } = require('../connections/connectionManager');
-const { runPgEditorQueryDetailed, QUERY_TIMEOUT_SECONDS } = require('../utils/pgEditorQuery');
+const { runPgEditorQueryDetailed, getQueryTimeoutSeconds } = require('../utils/pgEditorQuery');
 const { describeQueryError } = require('../utils/queryErrors');
 const { saveHistory } = require('./queryHistoryController');
 const { recordAppChange } = require('../services/changeLog');
@@ -27,7 +27,6 @@ const {
   quoteQualifiedSqlIdentifier,
 } = require('../utils/tablePagination');
 
-const DATABASE_QUERY_TIMEOUT_MS = QUERY_TIMEOUT_SECONDS * 1000;
 
 const getObjectCounts = async (conn, type, database) => {
   const counts = { totalTables: 0, views: 0, procedures: 0, functions: 0, triggers: 0, indexes: 0, constraints: 0 };
@@ -1115,6 +1114,8 @@ const sanitizeQuery = (sql) => {
 exports.runQuery = async (req, res) => {
   let executionHandle;
   try {
+    const queryTimeoutSeconds = getQueryTimeoutSeconds(Boolean(req.backgroundQuery));
+    const queryTimeoutMs = queryTimeoutSeconds * 1000;
     const { id } = req.params;
     const { query: rawQuery } = req.body;
     const query = sanitizeQuery(rawQuery);
@@ -1140,7 +1141,7 @@ exports.runQuery = async (req, res) => {
       connection.type,
       database,
       connection._id,
-      connection.accessMode || 'readwrite'
+      req.backgroundQueryAccessMode || connection.accessMode || 'readwrite'
     );
     if (!validation.isAllowed) {
       return res.status(403).json({ message: validation.error });
@@ -1183,7 +1184,7 @@ exports.runQuery = async (req, res) => {
         if (database) await mysqlConn.query(`USE \`${database}\``);
         const queryPromise = mysqlConn.query({
           sql: preparedQuery.query,
-          timeout: DATABASE_QUERY_TIMEOUT_MS,
+          timeout: queryTimeoutMs,
         });
         executionHandle?.setCancel(async () => {
           if (!Number.isInteger(mysqlConn.threadId)) throw new Error('Could not identify the active MySQL session.');
@@ -1202,6 +1203,7 @@ exports.runQuery = async (req, res) => {
     else if (type === 'postgresql') {
       // With a time limit, so one heavy query cannot keep a shared connection busy
       const queryResult = await runPgEditorQueryDetailed(conn, query, {
+        timeoutSeconds: queryTimeoutSeconds,
         onCancel: (cancel) => executionHandle?.setCancel(cancel),
       });
       results = queryResult.results;
@@ -1216,7 +1218,7 @@ exports.runQuery = async (req, res) => {
         return true;
       });
       const mongoReadOptions = {
-        maxTimeMS: DATABASE_QUERY_TIMEOUT_MS,
+        maxTimeMS: queryTimeoutMs,
         signal: mongoAbortController.signal,
       };
       const clean = query.replace(/;+\s*$/, '').trim();
@@ -1353,7 +1355,7 @@ exports.runQuery = async (req, res) => {
       const hasExplicitLimit = /\b(?:FETCH\s+(?:FIRST|NEXT)|ROWNUM)\b/i.test(query);
       const maxRows = readQuery && !hasExplicitLimit ? MAX_RESULT_ROWS + 1 : undefined;
       const previousCallTimeout = conn.callTimeout;
-      conn.callTimeout = DATABASE_QUERY_TIMEOUT_MS;
+      conn.callTimeout = queryTimeoutMs;
 
       try {
         for (const statement of statements) {

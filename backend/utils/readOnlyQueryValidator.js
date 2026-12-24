@@ -147,11 +147,7 @@ function splitSqlStatements(sql) {
  * Validates query execution permissions based on user role & dbType.
  * Read Users ('read') are strictly limited to Read-Only operations across MySQL, PostgreSQL, Oracle, and MongoDB.
  */
-function validateQueryPermissions(rawQuery, user, dbType, targetDatabase, connectionId, connectionMode) {
-  if (!user) {
-    return { isAllowed: true };
-  }
-
+function getEffectiveAccessMode(user, targetDatabase, connectionId, connectionMode) {
   let effectiveMode = ['read', 'readwrite'].includes(connectionMode)
     ? connectionMode
     : (user.accessMode || (user.role === 'readwrite' ? 'readwrite' : 'read'));
@@ -173,6 +169,16 @@ function validateQueryPermissions(rawQuery, user, dbType, targetDatabase, connec
       }
     }
   }
+
+  return effectiveMode;
+}
+
+function validateQueryPermissions(rawQuery, user, dbType, targetDatabase, connectionId, connectionMode) {
+  if (!user) {
+    return { isAllowed: true };
+  }
+
+  const effectiveMode = getEffectiveAccessMode(user, targetDatabase, connectionId, connectionMode);
 
   if (effectiveMode === 'readwrite') {
     return { isAllowed: true };
@@ -270,20 +276,38 @@ function validateQueryPermissions(rawQuery, user, dbType, targetDatabase, connec
           }
           continue;
         }
-        if (!allowedVerbs.includes(nextWord) && nextWord !== 'ANALYZE') {
-          return {
-            isAllowed: false,
-            error: `Access Denied: Read User accounts are restricted to read-only queries (SELECT, SHOW, EXPLAIN, DESCRIBE). Operation '${nextWord || 'UNKNOWN'}' is not permitted.`
-          };
-        }
-        if (nextWord === 'ANALYZE') {
-          const followUp = tokens[2] || '';
-          if (!allowedVerbs.includes(followUp)) {
+
+        let explainedSql = normalized.slice(normalized.search(/\bEXPLAIN\b/i) + 'EXPLAIN'.length).trim();
+        if (explainedSql.startsWith('(')) {
+          const optionsEnd = explainedSql.indexOf(')');
+          if (optionsEnd === -1) {
             return {
               isAllowed: false,
-              error: `Access Denied: Read User accounts are restricted to read-only queries (SELECT, SHOW, EXPLAIN, DESCRIBE). Operation '${followUp || 'UNKNOWN'}' is not permitted.`
+              error: 'Access Denied: Read User accounts can only explain read-only SELECT or WITH statements.',
             };
           }
+          explainedSql = explainedSql.slice(optionsEnd + 1).trim();
+        } else {
+          explainedSql = explainedSql.replace(/^(?:(?:ANALYZE|VERBOSE)\s+)*/i, '');
+        }
+
+        const explainedTokens = explainedSql
+          .replace(/[^A-Za-z0-9_$#]+/g, ' ')
+          .split(/\s+/)
+          .filter(Boolean)
+          .map(token => token.toUpperCase());
+        const explainedVerb = explainedTokens[0] || '';
+        if (!['SELECT', 'WITH'].includes(explainedVerb)) {
+          return {
+            isAllowed: false,
+            error: `Access Denied: Read User accounts cannot explain '${explainedVerb || 'UNKNOWN'}' statements.`,
+          };
+        }
+        if (explainedVerb === 'WITH' && explainedTokens.some(token => forbiddenKeywords.includes(token))) {
+          return {
+            isAllowed: false,
+            error: 'Access Denied: Read User accounts cannot explain a CTE containing a write operation.',
+          };
         }
         continue;
       }
@@ -309,4 +333,4 @@ function validateQueryPermissions(rawQuery, user, dbType, targetDatabase, connec
   return { isAllowed: true };
 }
 
-module.exports = { validateQueryPermissions };
+module.exports = { validateQueryPermissions, getEffectiveAccessMode };

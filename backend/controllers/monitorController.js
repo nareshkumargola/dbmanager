@@ -448,9 +448,9 @@ exports.getTableDetails = async (req, res) => {
       for (let i = 0; i < collections.length; i += 20) {
         const batch = await Promise.all(collections.slice(i, i + 20).map(async (col) => {
           try {
-            const count = await db.collection(col.name).estimatedDocumentCount().catch(() => 0);
             const stats = await db.command({ collStats: col.name }).catch(() => null);
-            return { table: col.name, rows: count, sizeMB: stats ? parseFloat((stats.size / 1024 / 1024).toFixed(4)) : 0 };
+            const count = stats?.count ?? await db.collection(col.name).estimatedDocumentCount().catch(() => 0);
+            return { table: col.name, rows: Number(count) || 0, sizeMB: stats ? parseFloat((stats.size / 1024 / 1024).toFixed(4)) : 0 };
           } catch (e) {
             console.error(`Error loading stats for MongoDB collection ${col.name}:`, e.message);
             return null;
@@ -461,14 +461,14 @@ exports.getTableDetails = async (req, res) => {
       collData.sort((a, b) => b.sizeMB - a.sizeMB || b.rows - a.rows);
       tableData = collData.slice(offset, offset + limit);
     } else if (type === 'oracle') {
-      // Largest first (ROWNUM paging works on 11g too). Rows come from the optimizer statistics;
-      // only small tables are counted exactly, so a table with millions of rows cannot stall the page.
+      // Exact counts scan table data, so keep them opt-in; estimates are fast for dashboard analysis.
       const EXACT_COUNT_BELOW = 64 * 1024 * 1024;
+      const exactCounts = req.query.exactCounts === 'true';
       const rows = await require('../utils/oracleCatalog').listTables(conn, { limit, offset, order: 'size' });
       tableData = [];
       for (const row of rows) {
         let exact = null;
-        if (row.sizeBytes < EXACT_COUNT_BELOW) {
+        if (exactCounts && row.sizeBytes < EXACT_COUNT_BELOW) {
           try {
             const countResult = await conn.execute(`SELECT COUNT(*) AS ROW_COUNT FROM "${String(row.tableName).replace(/"/g, '""')}"`);
             exact = Number(countResult.rows[0]?.ROW_COUNT ?? countResult.rows[0]?.row_count);

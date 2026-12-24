@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   addDefaultRowLimit,
+  getQueryTimeoutSeconds,
   runPgEditorQueryDetailed,
   MAX_RESULT_ROWS,
 } = require('../utils/pgEditorQuery');
@@ -25,6 +26,24 @@ test('preserves explicit limits and does not rewrite locking or multiple stateme
   ]) {
     assert.deepEqual(addDefaultRowLimit(query), { query, limited: false });
   }
+});
+
+test('uses the longer configured timeout for background PostgreSQL queries', async () => {
+  const calls = [];
+  const client = {
+    async query(query) {
+      calls.push(query);
+      if (query.startsWith('SELECT')) return { rows: [{ id: 1 }], fields: [{ name: 'id' }], command: 'SELECT' };
+      return {};
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } };
+  const timeoutSeconds = getQueryTimeoutSeconds(true);
+
+  assert.ok(timeoutSeconds >= getQueryTimeoutSeconds(false));
+  await runPgEditorQueryDetailed(pool, 'SELECT 1', { timeoutSeconds });
+  assert.ok(calls.includes(`SET statement_timeout = ${timeoutSeconds * 1000}`));
 });
 
 test('returns only the configured rows and reports truncation', async () => {

@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Connection = require('../models/connectionModel');
 const QueryJob = require('../models/queryJobModel');
-const { validateQueryPermissions } = require('../utils/readOnlyQueryValidator');
+const { validateQueryPermissions, getEffectiveAccessMode } = require('../utils/readOnlyQueryValidator');
 const { cancelQueryExecution } = require('../utils/queryExecutionRegistry');
 const { createQueryJob } = require('../services/queryJobService');
 const connectionController = require('./connectionController');
@@ -33,18 +33,23 @@ const submit = async (req, res, target) => {
     }
 
     const database = req.body.database || req.query.database || connection?.database || null;
-    const readOnlyUser = { ...req.user, allowedConnections: [] };
     const validation = validateQueryPermissions(
       query,
-      readOnlyUser,
+      req.user,
       type,
       database,
       connection?._id || connectionId,
-      'read',
+      connection?.accessMode,
     );
     if (!validation.isAllowed) {
-      return res.status(400).json({ message: 'Background execution supports read-only analysis queries only.', hint: validation.error });
+      return res.status(400).json({ message: 'Background execution is not allowed for this query.', hint: validation.error });
     }
+    const queryAccessMode = getEffectiveAccessMode(
+      req.user,
+      database,
+      connection?._id || connectionId,
+      connection?.accessMode,
+    );
 
     const queryExecutionId = req.body.queryExecutionId || require('crypto').randomUUID();
     const job = await createQueryJob({
@@ -53,6 +58,7 @@ const submit = async (req, res, target) => {
       target,
       database,
       query,
+      queryAccessMode,
       queryExecutionId,
       user: { id: String(req.user.id), role: req.user.role, email: req.user.email || '' },
       requestQuery: target === 'connection' ? {} : {
