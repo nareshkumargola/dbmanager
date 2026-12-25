@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import ConnectionTabs from './ConnectionTabs';
+import FullscreenToggle from './FullscreenToggle';
 import useTheme from '../hooks/useTheme';
 import useConnectionAlerts from '../hooks/useConnectionAlerts';
 import { usePreviousPage } from '../utils/navHistory';
@@ -257,6 +258,8 @@ export default function AppNavbar({
             </div>
           )}
         </div>
+
+        <FullscreenToggle className="an-icon-btn an-fullscreen-toggle shrink-0" />
 
         {/* Light / dark switch */}
         <button

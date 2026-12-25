@@ -1,9 +1,11 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import AnimatedHero from '../components/AnimatedHero';
+import FullscreenToggle from '../components/FullscreenToggle';
 import useTheme from '../hooks/useTheme';
+import { restoreBrowserFullscreenPreference } from '../hooks/useBrowserFullscreen';
 import BackupCodes from '../components/BackupCodes';
 import './Login.css';
 
@@ -100,25 +102,11 @@ export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const { theme, setMode } = useTheme();
-  const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
-
-  // Esc and the browser's own controls can also leave full screen, so follow the event
-  useEffect(() => {
-    const handleChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', handleChange);
-    return () => document.removeEventListener('fullscreenchange', handleChange);
-  }, []);
-
-  const toggleFullscreen = () => {
-    const request = document.fullscreenElement
-      ? document.exitFullscreen()
-      : document.documentElement.requestFullscreen?.();
-    request?.catch(() => {});
-  };
 
   const finishLogin = (userData, token) => {
     const name = userData?.name?.trim() || userData?.email?.split('@')[0] || 'there';
     sessionStorage.setItem('welcomeUserName', name);
+    restoreBrowserFullscreenPreference();
     login(userData, token);
     navigate(userData?.preferences?.defaultLanding || '/dashboard');
   };
@@ -615,12 +603,7 @@ export default function Login() {
           <div className="login-browser-note">
             <span>Best viewed in <strong>Google Chrome</strong></span>
             <span className="login-browser-sep" aria-hidden="true" />
-            <button type="button" onClick={toggleFullscreen}>
-              <svg width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d={isFullscreen ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'} />
-              </svg>
-              {isFullscreen ? 'Exit full screen' : 'Full screen'}
-            </button>
+            <FullscreenToggle />
           </div>
         </footer>
       </div>

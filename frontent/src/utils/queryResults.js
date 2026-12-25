@@ -113,7 +113,7 @@ export const isReadOnlyQueryForAnalysis = (query) => {
 };
 
 export const createIndentKeyHandler = (event, textarea, setValue) => {
-  if (event.ctrlKey || event.metaKey || event.altKey || !textarea) return false;
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || !textarea) return false;
   if (event.key !== 'Enter' && event.key !== 'Tab') return false;
   if (event.key === 'Enter' && event.shiftKey) return false;
 

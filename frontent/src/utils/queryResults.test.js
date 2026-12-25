@@ -10,7 +10,7 @@ import {
   replaceAllQueryText,
 } from './queryResults.js';
 
-const pressKey = ({ value, start, end = start, key, shiftKey = false }) => {
+const pressKey = ({ value, start, end = start, key, shiftKey = false, defaultPrevented = false }) => {
   const textarea = {
     value,
     selectionStart: start,
@@ -27,10 +27,13 @@ const pressKey = ({ value, start, end = start, key, shiftKey = false }) => {
   const event = {
     key,
     shiftKey,
+    defaultPrevented,
     ctrlKey: false,
     metaKey: false,
     altKey: false,
-    preventDefault() {},
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
   };
 
   try {
@@ -88,6 +91,15 @@ test('Enter carries indentation and adjusts it for blocks and closing delimiters
 
   const afterBlockCloser = pressKey({ value: '  END;', start: 7, key: 'Enter' });
   assert.equal(afterBlockCloser.value, '  END;\n');
+});
+
+test('an already-handled Enter is not processed again as indentation', () => {
+  const result = pressKey({ value: 'SE', start: 2, key: 'Enter', defaultPrevented: true });
+
+  assert.equal(result.handled, false);
+  assert.equal(result.value, 'SE');
+  assert.equal(result.start, 2);
+  assert.equal(result.end, 2);
 });
 
 test('single-line SQL paste is formatted while existing multiline SQL is preserved', () => {
