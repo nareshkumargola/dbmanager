@@ -3,11 +3,13 @@ const fs = require('fs');
 const mysql = require('mysql2/promise');
 const mysqldump = require('mysqldump');
 const { ObjectId } = require('mongodb');
+const mongoose = require('mongoose');
 const Connection = require('../models/connectionModel');
 const { tlsOptions } = require('../connections/connectionTls');
 const { mysqlPool } = require('../config/db');
 const { createBackup, backupDir } = require('../utils/backup');
 const SftpDestination = require('../models/sftpDestinationModel');
+const SftpConnection = require('../models/sftpConnectionModel');
 const SftpTransfer = require('../models/sftpTransferModel');
 const { getBackupConnectionAccess } = require('../utils/backupAccess');
 const { uploadBackup } = require('../services/sftpService');
@@ -245,14 +247,14 @@ exports.takeBackup = async (req, res) => {
     const body = req.body || {};
     const connectionId = body.connectionId || req.query.connectionId;
     let sftpDestination = null;
+    let sftpConnection = null;
 
-    if (body.sftpDestinationId && !connectionId) {
+    if ((body.sftpDestinationId || body.sftpConnectionId) && !connectionId) {
       return res.status(400).json({ message: 'SFTP upload requires a saved database connection.' });
     }
-    if (!connectionId && req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Only admins can back up the application database.' });
+    if (body.sftpDestinationId && body.sftpConnectionId) {
+      return res.status(400).json({ message: 'Choose only one SFTP destination for this backup.' });
     }
-
     if (connectionId) {
       const database = body.database || req.query.database;
       let selections = body.selections;
@@ -285,6 +287,20 @@ exports.takeBackup = async (req, res) => {
         }).select('+passwordEncrypted +privateKeyEncrypted +passphraseEncrypted');
         if (!sftpDestination) {
           return res.status(404).json({ message: 'Active SFTP destination not found for this connection.' });
+        }
+      }
+      if (body.sftpConnectionId) {
+        if (!mongoose.Types.ObjectId.isValid(body.sftpConnectionId)) {
+          return res.status(400).json({ message: 'A valid SFTP connection is required.' });
+        }
+        sftpConnection = await SftpConnection.findOne({
+          _id: body.sftpConnectionId,
+          databaseConnectionIds: connection._id,
+          isActive: true,
+          deletedAt: null,
+        }).select('+passwordEncrypted +privateKeyEncrypted +passphraseEncrypted');
+        if (!sftpConnection) {
+          return res.status(404).json({ message: 'Active SFTP connection is not mapped to this database connection.' });
         }
       }
 
@@ -662,12 +678,14 @@ exports.takeBackup = async (req, res) => {
       }
     }
 
-    if (sftpDestination) {
+    if (sftpDestination || sftpConnection) {
+      const sftpTarget = sftpConnection || sftpDestination;
       let transfer;
       try {
         transfer = await SftpTransfer.create({
-          destinationId: sftpDestination._id,
-          destinationName: sftpDestination.name,
+          destinationId: sftpConnection ? null : sftpTarget._id,
+          sftpConnectionId: sftpConnection ? sftpTarget._id : null,
+          destinationName: sftpTarget.name,
           connectionId,
           actorId: req.user.id,
           operation: 'upload',
@@ -676,7 +694,7 @@ exports.takeBackup = async (req, res) => {
           bytes: fs.statSync(filePath).size,
         });
         const result = await uploadBackup(
-          sftpDestination,
+          sftpConnection ? { ...sftpTarget.toObject(), connectionId } : sftpTarget,
           filePath,
           path.extname(fileName).toLowerCase(),
         );
@@ -685,23 +703,26 @@ exports.takeBackup = async (req, res) => {
         transfer.sha256 = result.sha256;
         transfer.status = 'success';
         transfer.finishedAt = new Date();
+        transfer.durationMs = Math.max(0, transfer.finishedAt.getTime() - transfer.createdAt.getTime());
         await transfer.save();
         const { logAuditTrail } = require('../utils/auditLogger');
-        await logAuditTrail(connectionId, req.user.id, 'SFTP_BACKUP_UPLOAD', `Uploaded backup file "${result.fileName}" to SFTP destination "${sftpDestination.name}".`);
+        await logAuditTrail(connectionId, req.user.id, 'SFTP_BACKUP_UPLOAD', `Uploaded backup file "${result.fileName}" to SFTP destination "${sftpTarget.name}".`);
         res.setHeader('X-Sftp-Upload-Status', 'success');
+        res.setHeader('X-Sftp-Remote-Filename', result.fileName);
       } catch (sftpErr) {
         if (transfer) {
           transfer.status = 'failed';
           transfer.errorCode = 'SFTP_TRANSFER_FAILED';
           transfer.finishedAt = new Date();
+          transfer.durationMs = Math.max(0, transfer.finishedAt.getTime() - transfer.createdAt.getTime());
           await transfer.save().catch((saveErr) => console.error('Could not record SFTP upload failure:', saveErr.message));
         }
         console.error('SFTP backup upload failed:', sftpErr.message);
         const { logAuditTrail } = require('../utils/auditLogger');
-        await logAuditTrail(connectionId, req.user.id, 'SFTP_BACKUP_UPLOAD_FAILED', `SFTP upload failed for destination "${sftpDestination.name}".`);
+        await logAuditTrail(connectionId, req.user.id, 'SFTP_BACKUP_UPLOAD_FAILED', `SFTP upload failed for destination "${sftpTarget.name}".`);
         res.setHeader('X-Sftp-Upload-Status', 'failed');
       }
-      res.setHeader('Access-Control-Expose-Headers', 'X-Sftp-Upload-Status');
+      res.setHeader('Access-Control-Expose-Headers', 'X-Sftp-Upload-Status, X-Sftp-Remote-Filename');
     }
 
     res.download(filePath, fileName, (err) => {
@@ -712,7 +733,7 @@ exports.takeBackup = async (req, res) => {
     });
 
   } catch (err) {
-    if (req.body?.sftpDestinationId) {
+    if (req.body?.sftpDestinationId || req.body?.sftpConnectionId) {
       console.error('Backup with SFTP upload failed:', err.message);
     }
     res.status(500).json({ message: 'Backup failed!', error: err.message });

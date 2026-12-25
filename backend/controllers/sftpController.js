@@ -7,6 +7,7 @@ const { getBackupConnectionAccess } = require('../utils/backupAccess');
 const { hashFile, safeBackupFileName, validateDestinationInput } = require('../utils/sftpSecurity');
 const Connection = require('../models/connectionModel');
 const SftpDestination = require('../models/sftpDestinationModel');
+const SftpConnection = require('../models/sftpConnectionModel');
 const SftpTransfer = require('../models/sftpTransferModel');
 const { downloadBackup, listBackups, testDestination } = require('../services/sftpService');
 
@@ -19,6 +20,16 @@ const findDestination = async (id, connectionId, { activeOnly = true } = {}) => 
   if (connectionId) filter.connectionId = connectionId;
   if (activeOnly) filter.isActive = true;
   return SftpDestination.findOne(filter).select(credentialFields);
+};
+
+const findMappedSftpConnection = async (id, connectionId) => {
+  if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(connectionId)) return null;
+  return SftpConnection.findOne({
+    _id: id,
+    databaseConnectionIds: connectionId,
+    isActive: true,
+    deletedAt: null,
+  }).select(credentialFields);
 };
 
 const storedDestinationFromInput = (input, connectionId, createdBy) => {
@@ -235,12 +246,25 @@ exports.testSavedDestination = async (req, res) => {
 
 exports.listRemoteBackups = async (req, res) => {
   try {
-    const { connectionId, destinationId } = req.query;
-    const destination = await findDestination(destinationId, connectionId);
+    const { connectionId, destinationId, sftpConnectionId } = req.query;
+    if (!connectionId || (!destinationId && !sftpConnectionId) || (destinationId && sftpConnectionId)) {
+      return res.status(400).json({ message: 'Choose a database connection and one SFTP destination.' });
+    }
+    const standalone = Boolean(sftpConnectionId);
+    const destination = standalone
+      ? await findMappedSftpConnection(sftpConnectionId, connectionId)
+      : await findDestination(destinationId, connectionId);
     if (!destination) return res.status(404).json({ message: 'Active SFTP destination not found for this connection.' });
     const remoteBackups = await listBackups(destination);
     const verifiedTransfers = await SftpTransfer.find({
-      destinationId: destination._id,
+      ...(standalone
+        ? {
+          $or: [
+            { sftpConnectionId: destination._id },
+            ...(destination.legacyDestinationId ? [{ destinationId: destination.legacyDestinationId }] : []),
+          ],
+        }
+        : { destinationId: destination._id }),
       operation: 'upload',
       status: 'success',
       fileName: { $in: remoteBackups.map((backup) => backup.name) },
@@ -274,11 +298,20 @@ exports.restoreFromSftp = async (req, res) => {
   let downloaded;
   let transfer;
   try {
-    const { connectionId, destinationId, fileName, database } = req.body;
+    const { connectionId, destinationId, sftpConnectionId, fileName, database } = req.body;
+    if ((!destinationId && !sftpConnectionId) || (destinationId && sftpConnectionId)) {
+      return res.status(400).json({ message: 'Choose exactly one SFTP destination.' });
+    }
+    if (!mongoose.Types.ObjectId.isValid(connectionId)) {
+      return res.status(400).json({ message: 'A valid database connection is required.' });
+    }
     if (typeof database !== 'string' || !/^[A-Za-z0-9_-]{1,63}$/.test(database)) {
       return res.status(400).json({ message: 'Enter a valid target database name before restoring.' });
     }
-    const destination = await findDestination(destinationId, connectionId);
+    const standalone = Boolean(sftpConnectionId);
+    const destination = standalone
+      ? await findMappedSftpConnection(sftpConnectionId, connectionId)
+      : await findDestination(destinationId, connectionId);
     if (!destination) return res.status(404).json({ message: 'Active SFTP destination not found for this connection.' });
     let safeName;
     try {
@@ -293,7 +326,14 @@ exports.restoreFromSftp = async (req, res) => {
       return res.status(400).json({ message: `This connection requires a ${expectedExtension} backup file.` });
     }
     const sourceTransfer = await SftpTransfer.findOne({
-      destinationId: destination._id,
+      ...(standalone
+        ? {
+          $or: [
+            { sftpConnectionId: destination._id },
+            ...(destination.legacyDestinationId ? [{ destinationId: destination.legacyDestinationId }] : []),
+          ],
+        }
+        : { destinationId: destination._id }),
       fileName: safeName,
       operation: 'upload',
       status: 'success',
@@ -303,7 +343,8 @@ exports.restoreFromSftp = async (req, res) => {
     }
 
     transfer = await SftpTransfer.create({
-      destinationId: destination._id,
+      destinationId: standalone ? null : destination._id,
+      sftpConnectionId: standalone ? destination._id : null,
       destinationName: destination.name,
       connectionId,
       actorId: req.user.id,
@@ -334,6 +375,7 @@ exports.restoreFromSftp = async (req, res) => {
     transfer.status = res.statusCode < 400 ? 'success' : 'failed';
     transfer.errorCode = transfer.status === 'failed' ? 'SFTP_RESTORE_FAILED' : null;
     transfer.finishedAt = new Date();
+    transfer.durationMs = Math.max(0, transfer.finishedAt.getTime() - transfer.createdAt.getTime());
     await transfer.save();
     const { logAuditTrail } = require('../utils/auditLogger');
     await logAuditTrail(connectionId, req.user.id, transfer.status === 'success' ? 'SFTP_BACKUP_RESTORE' : 'SFTP_BACKUP_RESTORE_FAILED', `${transfer.status === 'success' ? 'Restored' : 'Failed to restore'} SFTP backup "${safeName}" into "${database}".`);
@@ -342,6 +384,7 @@ exports.restoreFromSftp = async (req, res) => {
       transfer.status = 'failed';
       transfer.errorCode = 'SFTP_RESTORE_FAILED';
       transfer.finishedAt = new Date();
+      transfer.durationMs = Math.max(0, transfer.finishedAt.getTime() - transfer.createdAt.getTime());
       await transfer.save().catch((saveErr) => console.error('Could not record SFTP restore failure:', saveErr.message));
       const { logAuditTrail } = require('../utils/auditLogger');
       await logAuditTrail(transfer.connectionId, req.user.id, 'SFTP_BACKUP_RESTORE_FAILED', `SFTP backup restore failed for "${transfer.fileName}".`);

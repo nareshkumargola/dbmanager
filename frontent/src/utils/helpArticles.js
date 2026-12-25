@@ -517,15 +517,17 @@ export const HELP_ARTICLES = [
       '**MongoDB**: exports and restores .json files. Restoring **empties each collection first**.',
       '**Oracle**: exports the chosen tables of the connected schema as .sql. Restoring drops and recreates only the tables in the file.',
       'Manual restore uploads accept .sql or .json files up to 50 MB.',
-      'To keep an off-site copy, choose an **active SFTP destination** before exporting. The backup still downloads locally and is also uploaded over SSH.',
-      'Admins configure destinations and are the only users who can restore backups. Other users need the **Backup & Restore** permission and access to that connection to upload; they cannot see saved SFTP credentials.',
+      'To keep an off-site copy, admins map an active SFTP connection to a database in **SFTP Manage**. Exports still download locally and are also uploaded over SSH.',
+      'Admins can create daily, weekly or monthly database backup schedules in **SFTP Manage → Backup Schedules**. Scheduled runs and their history appear there.',
+      'Admins configure SFTP connections and are the only users who can restore backups. Other users need the **Backup & Restore** permission and access to that database connection to upload; they cannot see saved SFTP credentials.',
     ],
     tips: [
       { warn: true, text: 'A restore replaces data. Take a fresh backup of the target first.' },
-      { warn: true, text: 'Verify the SFTP server SHA-256 host-key fingerprint with its administrator before saving a destination. A restore from SFTP is admin-only and limited to 50 MB.' },
+      { warn: true, text: 'Verify the SFTP server SHA-256 host-key fingerprint with its administrator before saving a connection. A restore from SFTP is admin-only and limited to 50 MB.' },
       { text: 'Oracle backups leave out BLOB/BFILE columns, standalone indexes, views, sequences and PL/SQL. Use Oracle Data Pump for a full copy.' },
     ],
     tags: ['backup', 'restore', 'export', 'sftp', 'ssh', 'off-site', 'sql', 'json', 'oracle', 'data pump'],
+    link: { to: '/sftp', label: 'Open SFTP Manage' },
   },
 
   // ---------- Audit logs ----------
