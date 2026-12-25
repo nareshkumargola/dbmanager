@@ -143,6 +143,7 @@ const {
   startBackgroundHealthMonitor,
 } = require("./services/healthMonitoringService");
 const { startQueryJobWorker } = require("./services/queryJobService");
+const { startScheduledBackupWorker } = require("./services/sftpBackupScheduler");
 
 const PORT = process.env.PORT || 5001;
 server.listen(PORT, async () => {
@@ -155,4 +156,7 @@ server.listen(PORT, async () => {
 
   // Start background database health monitor
   startBackgroundHealthMonitor(io);
+
+  // Start recurring SFTP database backups
+  startScheduledBackupWorker();
 });

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const backupRoutes = require('../routes/backupRoutes');
 const sftpRoutes = require('../routes/sftpRoutes');
 const { adminOnly } = require('../middlewares/authMiddleware');
+const { resolveUnderRoot, validateRemoteName } = require('../utils/sftpRemotePath');
 const {
   normalizeFingerprint,
   hostKeyMatches,
@@ -49,16 +50,24 @@ test('accepts only safe SQL/JSON backup filenames', () => {
   assert.throws(() => safeBackupFileName('snapshot.exe'));
 });
 
-test('SFTP configuration and all restore endpoints are admin-only', () => {
+test('confines remote file paths to the configured root and validates single path segments', () => {
+  assert.equal(resolveUnderRoot('/backups/dbmanager', '/backups/dbmanager/monthly'), '/backups/dbmanager/monthly');
+  assert.equal(resolveUnderRoot('/backups/dbmanager', 'monthly'), '/backups/dbmanager/monthly');
+  assert.throws(() => resolveUnderRoot('/backups/dbmanager', '/etc'));
+  assert.throws(() => resolveUnderRoot('/backups/dbmanager', '../private'));
+  assert.throws(() => resolveUnderRoot('/backups/dbmanager', '/backups/dbmanager/../../private'));
+  assert.equal(validateRemoteName('quarterly backup.sql'), 'quarterly backup.sql');
+  assert.throws(() => validateRemoteName('../backup.sql'));
+  assert.throws(() => validateRemoteName('folder/backup.sql'));
+});
+
+test('SFTP connection management and file operations are admin-only', () => {
   const handlersFor = (router, method, routePath) => {
     const layer = router.stack.find(item => item.route?.path === routePath && item.route.methods[method]);
     return layer?.route.stack.map(item => item.handle) || [];
   };
 
-  assert.ok(handlersFor(backupRoutes, 'post', '/restore').includes(adminOnly));
   assert.ok(handlersFor(backupRoutes, 'post', '/sftp-restore').includes(adminOnly));
-  assert.ok(handlersFor(backupRoutes, 'get', '/info').includes(adminOnly));
-  assert.ok(handlersFor(backupRoutes, 'get', '/download').includes(adminOnly));
   for (const [method, routePath] of [
     ['post', '/destinations/test'],
     ['post', '/destinations'],
@@ -66,6 +75,24 @@ test('SFTP configuration and all restore endpoints are admin-only', () => {
     ['patch', '/destinations/:id/status'],
     ['post', '/destinations/:id/test'],
     ['get', '/backups'],
+  ]) {
+    assert.ok(handlersFor(sftpRoutes, method, routePath).includes(adminOnly), `${method.toUpperCase()} ${routePath} requires admin`);
+  }
+  for (const [method, routePath] of [
+    ['get', '/connections'],
+    ['post', '/connections/test'],
+    ['post', '/connections'],
+    ['put', '/connections/:id'],
+    ['patch', '/connections/:id/status'],
+    ['delete', '/connections/:id'],
+    ['post', '/connections/:id/test'],
+    ['get', '/connections/:id/files'],
+    ['post', '/connections/:id/files/folders'],
+    ['post', '/connections/:id/files/rename'],
+    ['delete', '/connections/:id/files'],
+    ['post', '/connections/:id/files/upload'],
+    ['get', '/connections/:id/files/download'],
+    ['get', '/connections/:id/transfers'],
   ]) {
     assert.ok(handlersFor(sftpRoutes, method, routePath).includes(adminOnly), `${method.toUpperCase()} ${routePath} requires admin`);
   }

@@ -30,6 +30,7 @@ export default function SftpBackupPanel({
   const [form, setForm] = useState(emptyForm);
   const [testedForm, setTestedForm] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadedConnectionId, setLoadedConnectionId] = useState('');
   const [refreshCount, setRefreshCount] = useState(0);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -55,16 +56,20 @@ export default function SftpBackupPanel({
         if (active) setError(getErrorMessage(err, 'Could not load SFTP settings.'));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) {
+          setLoadedConnectionId(connectionId);
+          setLoading(false);
+        }
       });
     return () => { active = false; };
   }, [connectionId, refreshToken, refreshCount]);
 
   useEffect(() => {
+    if (loadedConnectionId !== connectionId) return;
     if (selectedDestinationId && !destinations.some(item => item.id === selectedDestinationId && item.isActive)) {
       onDestinationChange('');
     }
-  }, [destinations, selectedDestinationId, onDestinationChange]);
+  }, [connectionId, destinations, loadedConnectionId, selectedDestinationId, onDestinationChange]);
 
   const updateForm = (field, value) => {
     setForm(current => ({ ...current, [field]: value }));
@@ -166,16 +171,16 @@ export default function SftpBackupPanel({
     setMessage('');
   };
 
-  if (loading) {
+  if (loading || loadedConnectionId !== connectionId) {
     return <div className="text-xs text-gray-500 py-2">Loading SFTP destinations...</div>;
   }
 
   return (
     <section className="rounded-xl border border-cyan-100 bg-cyan-50/40 p-4 space-y-3">
       <div>
-        <h3 className="text-sm font-bold text-gray-900">Secure SFTP backup copy</h3>
+        <h3 className="text-sm font-bold text-gray-900">SFTP backup destination</h3>
         <p className="text-xs text-gray-500 mt-1">
-          The backup is downloaded as usual. Choosing a destination also uploads a protected copy to its approved SFTP folder.
+          Select a destination for future exports from Backup &amp; Restore. The backup still downloads locally and is also uploaded to the approved SFTP folder.
         </p>
       </div>
 

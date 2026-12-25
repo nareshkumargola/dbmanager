@@ -2,14 +2,15 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import API from '../api/axios';
 import Navbar from '../components/Navbar';
-import SftpBackupPanel from '../components/SftpBackupPanel';
-import SftpRestorePanel from '../components/SftpRestorePanel';
 import { useAuth } from '../context/AuthContext';
 
 export default function ConnectionBackup() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { id } = useParams();
+  const sftpConnectionId = localStorage.getItem(`sftpConnection:${id}`) || '';
+  const legacySftpDestinationId = sftpConnectionId ? '' : localStorage.getItem(`sftpDestination:${id}`) || '';
+  const hasSftpTarget = Boolean(sftpConnectionId || legacySftpDestinationId);
   const isAdmin = user?.role === 'admin';
   const isDenied = user?.role !== 'admin' && user?.permissions && !user.permissions.backup;
 
@@ -32,8 +33,6 @@ export default function ConnectionBackup() {
    const [importFile, setImportFile] = useState(null);
    const [importDbName, setImportDbName] = useState('');
    const [importLoading, setImportLoading] = useState(false);
-   const [sftpDestinationId, setSftpDestinationId] = useState('');
-   const [sftpRefreshToken, setSftpRefreshToken] = useState(0);
 
   useEffect(() => {
     if (isDenied) return;
@@ -257,7 +256,8 @@ export default function ConnectionBackup() {
       const res = await API.post(`/backup/download`, {
         connectionId: id,
         selections,
-        ...(sftpDestinationId ? { sftpDestinationId } : {}),
+        ...(sftpConnectionId ? { sftpConnectionId } : {}),
+        ...(legacySftpDestinationId ? { sftpDestinationId: legacySftpDestinationId } : {}),
       }, {
         responseType: 'blob',
       });
@@ -271,12 +271,10 @@ export default function ConnectionBackup() {
       link.remove();
       window.URL.revokeObjectURL(url);
       const uploadStatus = res.headers?.['x-sftp-upload-status'];
-      if (sftpDestinationId && uploadStatus === 'success') {
+      if (hasSftpTarget && uploadStatus === 'success') {
         setBackupMsg('Backup downloaded and securely uploaded to SFTP.');
-        setSftpRefreshToken(value => value + 1);
-      } else if (sftpDestinationId && uploadStatus === 'failed') {
+      } else if (hasSftpTarget && uploadStatus === 'failed') {
         setBackupMsg('Backup downloaded, but SFTP upload failed. Check destination settings and transfer history.');
-        setSftpRefreshToken(value => value + 1);
       } else {
         setBackupMsg('Selected backup downloaded successfully!');
       }
@@ -430,7 +428,7 @@ export default function ConnectionBackup() {
             <p className="text-xs text-gray-400 mt-1 leading-normal">
               {connection?.type === 'oracle'
                 ? 'Export selected table definitions and rows as SQL. Restore replaces only matching tables in this connection user schema. BLOB/BFILE or unsupported columns, standalone indexes, views, sequences, and PL/SQL objects are not included; use Oracle Data Pump for a full-fidelity backup.'
-                : `Manage database dumps for this server connection. Select specific databases and tables/collections to download a custom backup file${isAdmin ? ', or restore a file or verified SFTP backup' : ''}.`}
+                : `Manage database dumps for this server connection. Select specific databases and tables/collections to download a custom backup file${isAdmin ? ', or restore a file' : ''}.`}
             </p>
           </div>
 
@@ -625,14 +623,6 @@ export default function ConnectionBackup() {
                 )}
               </div>
 
-              <SftpBackupPanel
-                connectionId={id}
-                isAdmin={isAdmin}
-                selectedDestinationId={sftpDestinationId}
-                onDestinationChange={setSftpDestinationId}
-                refreshToken={sftpRefreshToken}
-              />
-
               {/* Action Button */}
               <button
                 onClick={takeSelectedBackup}
@@ -645,7 +635,7 @@ export default function ConnectionBackup() {
                     Generating Export Backup...
                   </>
                 ) : (
-                  sftpDestinationId ? '⬇ Download Backup + Upload to SFTP' : '⬇ Download Export Backup'
+                  hasSftpTarget ? '⬇ Download Backup + Upload to SFTP' : '⬇ Download Export Backup'
                 )}
               </button>
             </div>
@@ -756,17 +746,6 @@ export default function ConnectionBackup() {
                   </button>
                 </div>
               )}
-              <SftpRestorePanel
-                connectionId={id}
-                database={importDbName.trim()}
-                onRestored={async message => {
-                  setBackupMsg(message);
-                  setImportFile(null);
-                  setImportDbName('');
-                  await refreshDatabases();
-                  setSftpRefreshToken(value => value + 1);
-                }}
-              />
             </div>
           )}
 

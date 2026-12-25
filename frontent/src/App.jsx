@@ -27,6 +27,7 @@ const ConnectionUsers = lazyPage(() => import('./pages/ConnectionUsers'));
 const ConnectionMonitor = lazyPage(() => import('./pages/ConnectionMonitor'));
 const ConnectionBinlog = lazyPage(() => import('./pages/ConnectionBinlog'));
 const ConnectionBackup = lazyPage(() => import('./pages/ConnectionBackup'));
+const SftpManage = lazyPage(() => import('./pages/SftpManage'));
 const HelpDocs = lazyPage(() => import('./pages/HelpDocs'));
 const SystemStatus = lazyPage(() => import('./pages/SystemStatus'));
 const LegalPolicies = lazyPage(() => import('./pages/LegalPolicies'));
@@ -105,6 +106,7 @@ function AppRoutes() {
           <Route path="/connections/:id/monitor" element={<ConnectionMonitor />} />
           <Route path="/connections/:id/binlog" element={<ConnectionBinlog />} />
           <Route path="/connections/:id/backup" element={<ConnectionBackup />} />
+          <Route path="/sftp" element={<SftpManage />} />
           <Route path="/help-docs" element={<HelpDocs />} />
           <Route path="/status" element={<SystemStatus />} />
           <Route path="/legal-policies" element={<LegalPolicies />} />
