@@ -7,6 +7,7 @@ import Toast from '../components/Toast';
 import EngineIcon from '../components/EngineIcon';
 import ConnectionPager, { RowsPerPage } from '../components/ConnectionPager';
 import { CLOUD_PROVIDERS, DEFAULT_PORTS, cloudLabel } from '../utils/cloudProviders';
+import { withConnectionTabInstance } from '../utils/connectionTabs';
 import './Connections.css';
 
 const ENGINE_META = {
@@ -874,7 +875,7 @@ export default function Connections() {
   );
 
   const renderOpenButton = (conn) => (
-    <button type="button" onClick={() => navigate(`/connections/${conn._id}`)} className="cx-open-btn">
+    <button type="button" onClick={() => navigate(withConnectionTabInstance(`/connections/${conn._id}`))} className="cx-open-btn">
       Open
       <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M5 12h14M13 6l6 6-6 6" />
@@ -1551,7 +1552,7 @@ export default function Connections() {
                     type="button"
                     title={`Open ${result.table}`}
                     aria-label={`Open ${result.table} in ${result.connectionName}`}
-                    onClick={() => navigate(`/connections/${result.connectionId}/db/${encodeURIComponent(result.database)}?table=${encodeURIComponent(result.table)}`)}
+                    onClick={() => navigate(withConnectionTabInstance(`/connections/${result.connectionId}/db/${encodeURIComponent(result.database)}?table=${encodeURIComponent(result.table)}`))}
                     className="cx-icon-btn shrink-0"
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -1648,7 +1649,7 @@ export default function Connections() {
                 const menuOpen = openRowMenu === conn._id;
                 const databaseDetails = connectionDatabaseDetails[conn._id];
                 return (
-                  <div key={conn._id} className={`cx-row ${menuOpen ? 'is-menu-open' : ''}`} style={accentStyle(conn)} onClick={() => navigate(`/connections/${conn._id}`)}>
+                  <div key={conn._id} className={`cx-row ${menuOpen ? 'is-menu-open' : ''}`} style={accentStyle(conn)} onClick={() => navigate(withConnectionTabInstance(`/connections/${conn._id}`))}>
                     <span className="cx-row-logo">
                       <EngineIcon type={conn.type} size={40} />
                       {conn.type === 'oracle' && <small>ORACLE</small>}
@@ -1687,7 +1688,7 @@ export default function Connections() {
                     </dl>
 
                     <div className="cx-row-actions" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" className="cx-row-view" onClick={() => navigate(`/connections/${conn._id}`)}>
+                      <button type="button" className="cx-row-view" onClick={() => navigate(withConnectionTabInstance(`/connections/${conn._id}`))}>
                         Open
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
                       </button>
@@ -1715,7 +1716,7 @@ export default function Connections() {
                         {menuOpen && (
                           <div className="cx-row-menu" role="menu">
                             {tools.map((tool) => (
-                              <button key={tool.key} type="button" role="menuitem" style={{ '--t': tool.color }} onClick={() => navigate(tool.to)}>
+                              <button key={tool.key} type="button" role="menuitem" style={{ '--t': tool.color }} onClick={() => navigate(withConnectionTabInstance(tool.to))}>
                                 <span className="cx-tool-icon">{renderToolIcon(tool)}</span>
                                 {tool.label}
                               </button>
@@ -1747,7 +1748,7 @@ export default function Connections() {
               return (
                 <div
                   key={conn._id}
-                  onClick={() => navigate(`/connections/${conn._id}`)}
+                  onClick={() => navigate(withConnectionTabInstance(`/connections/${conn._id}`))}
                   className="cx-card"
                   style={{ '--delay': `${Math.min(index, 8) * 0.05}s`, ...accentStyle(conn) }}
                 >
@@ -1797,7 +1798,7 @@ export default function Connections() {
                         <button
                           key={tool.key}
                           type="button"
-                          onClick={() => navigate(tool.to)}
+                          onClick={() => navigate(withConnectionTabInstance(tool.to))}
                           className="cx-tool"
                           style={{ '--t': tool.color }}
                           title={tool.title}

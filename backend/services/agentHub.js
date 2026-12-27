@@ -20,6 +20,7 @@ const AUTH_TIMEOUT_MS = 10000;
 const OPEN_TIMEOUT_MS = 15000;
 const PING_EVERY_MS = 25000;
 const MAX_BUFFERED = 4 * 1024 * 1024; // pause a database socket when this much waits to be sent
+const MAX_FRAME = 256 * 1024;
 const MAX_ALLOW_ENTRIES = 200;
 
 const hashSecret = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -98,7 +99,9 @@ const openStream = (session, socket, host, port) => {
       stream.pending.push(chunk);
       return;
     }
-    session.ws.send(dataFrame(id, chunk));
+    for (let offset = 0; offset < chunk.length; offset += MAX_FRAME) {
+      session.ws.send(dataFrame(id, chunk.subarray(offset, Math.min(chunk.length, offset + MAX_FRAME))));
+    }
     waitForRoom(session, socket);
   });
   socket.on('close', () => {
@@ -129,7 +132,11 @@ const handleControl = (session, message) => {
   if (message.t === 'opened' && stream) {
     clearTimeout(stream.openTimer);
     stream.opened = true;
-    for (const chunk of stream.pending) session.ws.send(dataFrame(stream.id, chunk));
+    for (const chunk of stream.pending) {
+      for (let offset = 0; offset < chunk.length; offset += MAX_FRAME) {
+        session.ws.send(dataFrame(stream.id, chunk.subarray(offset, Math.min(chunk.length, offset + MAX_FRAME))));
+      }
+    }
     stream.pending = [];
   } else if (message.t === 'open_failed' && stream) {
     clearTimeout(stream.openTimer);
