@@ -26,8 +26,9 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const MAX_BUFFERED = 4 * 1024 * 1024;
+const MAX_FRAME = 256 * 1024;
 const OPEN_TIMEOUT_MS = 10000;
 
 // ── Settings ──
@@ -153,7 +154,9 @@ const run = (config) => {
         send({ t: 'opened', id });
       });
       socket.on('data', (chunk) => {
-        sendData(id, chunk);
+        for (let offset = 0; offset < chunk.length; offset += MAX_FRAME) {
+          sendData(id, chunk.subarray(offset, Math.min(chunk.length, offset + MAX_FRAME)));
+        }
         waitForRoom(socket);
       });
       socket.on('error', (err) => {

@@ -86,6 +86,14 @@ test('MySQL syntax errors find a missing ";" too', () => {
   assert.match(out.hint, /Line 1 does not end with ";"/);
 });
 
+test('MySQL oversized or malformed result packets get a usable fix', () => {
+  const err = new RangeError('The value of "offset" is out of range. It must be >= 0 && <= 17825792. Received 17825798');
+  const out = describeQueryError(err, { type: 'mysql', host: '10.0.0.5', port: 3306 });
+  assert.match(out.reason, /too large or malformed/);
+  assert.match(out.hint, /WHERE|LIMIT/);
+  assert.match(out.hint, /restart the Allatone DMS Agent/i);
+});
+
 test('an error the helper does not know gives no reason, so only the database message shows', () => {
   assert.deepEqual(describeQueryError(new Error('something odd'), {}), { reason: null, hint: null });
 });
