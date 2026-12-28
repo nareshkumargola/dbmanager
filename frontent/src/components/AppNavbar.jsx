@@ -33,6 +33,38 @@ export default function AppNavbar({
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const openConnectionTab = (to) => navigate(withConnectionTabId(to, createConnectionTabId()));
+  const [navbarHidden, setNavbarHidden] = useState(false);
+  const autoHideNavbar = user?.preferences?.navbarAutoHide !== false;
+
+  useEffect(() => {
+    if (!autoHideNavbar) {
+      setNavbarHidden(false);
+      return undefined;
+    }
+    let lastScrollTop = 0;
+    const getScrollTop = (target) => {
+      if (!target || target === document || target === window) {
+        return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+      }
+      return Number(target.scrollTop) || 0;
+    };
+    const handleScroll = (event) => {
+      const scrollTarget = event?.target;
+      if (scrollTarget?.closest?.('.an-dropdown, .sftp-modal, dialog, [role="dialog"]')) return;
+      const current = getScrollTop(scrollTarget);
+      const difference = current - lastScrollTop;
+      if (Math.abs(difference) >= 6) {
+        setNavbarHidden(difference > 0 && current > 60);
+        lastScrollTop = current;
+      }
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    document.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      document.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [autoHideNavbar]);
 
   // Back goes to the page the user actually came from in this tab. Opened directly or after a
   // reload there is no such page, so the page's own target (backTo) is used instead.
@@ -105,7 +137,7 @@ export default function AppNavbar({
 
   return (
     <>
-    <header className="an-navbar sticky top-0 z-40 px-4 sm:px-6 flex items-center gap-3 transition-colors duration-300">
+    <header className={`an-navbar sticky top-0 z-40 px-4 sm:px-6 flex items-center gap-3 transition-colors duration-300 ${navbarHidden ? 'is-scroll-hidden' : ''}`}>
       {onToggleSidebar && (
         <button
           type="button"
@@ -259,7 +291,7 @@ export default function AppNavbar({
           )}
         </div>
 
-        <FullscreenToggle className="an-icon-btn an-fullscreen-toggle shrink-0" />
+        <FullscreenToggle className="an-icon-btn an-fullscreen-toggle shrink-0" showText={false} />
 
         {/* Light / dark switch */}
         <button

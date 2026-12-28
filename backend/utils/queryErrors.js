@@ -139,6 +139,12 @@ const describeQueryError = (err, ctx = {}) => {
   }
 
   // ── MySQL ──
+  if (err instanceof RangeError || /out of range|ERR_OUT_OF_RANGE|ERR_BUFFER_OUT_OF_BOUNDS/i.test(message)) {
+    return {
+      reason: 'The MySQL server returned a packet that is too large or malformed.',
+      hint: 'Reduce the result size by selecting fewer columns or adding a WHERE or LIMIT clause. If the error persists, update and restart the Allatone DMS Agent on the client server, and check for unusually large TEXT/BLOB values.',
+    };
+  }
   if (code === 'ER_PARSE_ERROR' || err?.errno === 1064) {
     const m = message.match(/near '([\s\S]*?)' at line (\d+)/);
     if (m && query) {

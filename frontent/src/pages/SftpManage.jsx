@@ -3,6 +3,7 @@ import API from '../api/axios';
 import Navbar from '../components/Navbar';
 import SftpRestorePanel from '../components/SftpRestorePanel';
 import { useAuth } from '../context/AuthContext';
+import './SftpManage.css';
 
 const EMPTY_FORM = {
   name: '',
@@ -95,6 +96,7 @@ export default function SftpManage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
+  const [privateKeyFileName, setPrivateKeyFileName] = useState('');
   const [testedSignature, setTestedSignature] = useState('');
   const [testingId, setTestingId] = useState('');
   const [backupDatabaseId, setBackupDatabaseId] = useState('');
@@ -296,9 +298,22 @@ export default function SftpManage() {
     setFormMessage('');
   };
 
+  const handlePrivateKeyFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      setPrivateKeyFileName(file.name);
+      updateForm('privateKey', content);
+    } catch {
+      setFormError('Could not read the selected private key file.');
+    }
+  };
+
   const openNewConnection = () => {
     setEditingId('');
     setForm(EMPTY_FORM);
+    setPrivateKeyFileName('');
     setTestedSignature('');
     setFormError('');
     setFormMessage('');
@@ -307,6 +322,7 @@ export default function SftpManage() {
 
   const openEditConnection = (connection) => {
     setEditingId(connection.id);
+    setPrivateKeyFileName('');
     setForm({
       ...EMPTY_FORM,
       ...connection,
@@ -1190,38 +1206,95 @@ export default function SftpManage() {
       </main>
 
       {formOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setFormOpen(false); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="sftp-form-title" className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div><h2 id="sftp-form-title" className="text-lg font-bold text-slate-900">{editingId ? 'Edit SFTP Connection' : 'Add SFTP Connection'}</h2><p className="mt-1 text-xs text-slate-500">Credentials are encrypted before storage; the server host key must be verified.</p></div>
-              <button type="button" onClick={() => setFormOpen(false)} aria-label="Close dialog" className="rounded-lg px-2 py-1 text-xl text-slate-400 hover:bg-slate-100">?</button>
+        <div className="sftp-modal-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setFormOpen(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="sftp-form-title" className="sftp-modal">
+            <div className="sftp-modal-header">
+              <div className="sftp-modal-heading">
+                <span className="sftp-modal-icon" aria-hidden="true">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+                </span>
+                <div>
+                  <h2 id="sftp-form-title">{editingId ? 'Edit SFTP Connection' : 'Add SFTP Connection'}</h2>
+                  <p>Configure a secure file transfer connection</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setFormOpen(false)} aria-label="Close dialog" className="sftp-modal-close">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
             </div>
             {formError && <p className="mt-4 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{formError}</p>}
             {formMessage && <p className="mt-4 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{formMessage}</p>}
-            <form onSubmit={saveConnection} className="mt-5 grid gap-3 sm:grid-cols-2">
+            <form onSubmit={saveConnection} className="sftp-modal-form">
               {[
                 ['name', 'Connection name'], ['host', 'Host'], ['port', 'Port'], ['username', 'Username'],
               ].map(([field, label]) => (
-                <label key={field} className="text-xs font-semibold text-slate-700">{label}
-                  <input required maxLength={field === 'name' ? 80 : undefined} type={field === 'port' ? 'number' : 'text'} value={form[field]} onChange={event => updateForm(field, event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal outline-none focus:border-blue-400" />
+                <label key={field} className="sftp-field">{label}{field !== 'port' && <span className="sftp-required">*</span>}
+                  <div className="sftp-input-wrap">
+                    {field === 'name' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 7v10m10-10v10M4 17h16M8 10h3m2 0h3"/></svg>}
+                    {field === 'host' && <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.2 2.5 3.3 5.5 3.3 9S14.2 18.5 12 21c-2.2-2.5-3.3-5.5-3.3-9S9.8 5.5 12 3Z"/></svg>}
+                    {field === 'port' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-5 5a2.1 2.1 0 0 0 3 3l5-5a4 4 0 0 0 5.4-5.4l-2.1 2.1-2.2-2.2 2.1-2.1"/></svg>}
+                    {field === 'username' && <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 21c.5-4.4 2.8-7 7-7s6.5 2.6 7 7Z"/></svg>}
+                    <input required maxLength={field === 'name' ? 80 : undefined} type={field === 'port' ? 'number' : 'text'} value={form[field]} onChange={event => updateForm(field, event.target.value)} placeholder={
+                      field === 'name' ? 'Enter connection name'
+                        : field === 'host' ? 'Enter hostname or IP address'
+                          : field === 'port' ? '22'
+                            : 'Enter username'
+                    } />
+                  </div>
                 </label>
               ))}
-              <label className="text-xs font-semibold text-slate-700">Authentication
-                <select value={form.authType} onChange={event => updateForm('authType', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal">
-                  <option value="privateKey">SSH private key</option><option value="password">Password</option>
-                </select>
-              </label>
+              <fieldset className="sftp-auth">
+                <legend>Authentication</legend>
+                <div className="sftp-auth-options">
+                  <button type="button" className={form.authType === 'password' ? 'is-active' : ''} onClick={() => updateForm('authType', 'password')}>
+                    <span className="sftp-auth-icon">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+                    </span>
+                    <span><strong>SSH Password</strong><small>Use username and password</small></span>
+                    <span className="sftp-radio" aria-hidden="true" />
+                  </button>
+                  <button type="button" className={form.authType === 'privateKey' ? 'is-active' : ''} onClick={() => updateForm('authType', 'privateKey')}>
+                    <span className="sftp-auth-icon">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 7-7m-3 3 3 3m-6-6 3 3"/></svg>
+                    </span>
+                    <span><strong>SSH Private Key</strong><small>Use private key for authentication</small></span>
+                    <span className="sftp-radio" aria-hidden="true" />
+                  </button>
+                </div>
+              </fieldset>
               {form.authType === 'password' ? (
-                <label className="text-xs font-semibold text-slate-700">Password{editingId ? ' (blank keeps current)' : ''}
-                  <input required={!editingId} type="password" autoComplete="new-password" value={form.password} onChange={event => updateForm('password', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal" />
+                <label className="sftp-field sftp-wide">Password{editingId ? ' (blank keeps current)' : ''}
+                  <div className="sftp-input-wrap">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+                    <input required={!editingId} type="password" autoComplete="new-password" value={form.password} onChange={event => updateForm('password', event.target.value)} placeholder="Enter password" />
+                  </div>
                 </label>
               ) : (
                 <>
-                  <label className="text-xs font-semibold text-slate-700 sm:col-span-2">SSH private key{editingId ? ' (blank keeps current)' : ''}
-                    <textarea required={!editingId} rows="4" autoComplete="off" value={form.privateKey} onChange={event => updateForm('privateKey', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs font-normal" />
-                  </label>
-                  <label className="text-xs font-semibold text-slate-700">Private-key passphrase
-                    <input type="password" autoComplete="new-password" value={form.passphrase} onChange={event => updateForm('passphrase', event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal" />
+                  <div className="sftp-key-upload sftp-wide">
+                    <label htmlFor="sftp-private-key">SSH Private Key</label>
+                    <div
+                      className="sftp-dropzone"
+                      onDragOver={event => event.preventDefault()}
+                      onDrop={event => {
+                        event.preventDefault();
+                        const file = event.dataTransfer.files?.[0];
+                        if (!file) return;
+                        const transfer = { target: { files: [file] } };
+                        handlePrivateKeyFile(transfer);
+                      }}
+                    >
+                      <svg className="sftp-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+                      <span>{privateKeyFileName ? `Selected: ${privateKeyFileName}` : 'Drag & drop your private key file here or click to upload'}</span>
+                      <small>Supported: pem, ppk, key</small>
+                      <input id="sftp-private-key" type="file" accept=".pem,.ppk,.key,text/plain" onChange={handlePrivateKeyFile} />
+                    </div>
+                  </div>
+                  <label className="sftp-field">Private-key passphrase
+                    <div className="sftp-input-wrap">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+                      <input type="password" autoComplete="new-password" value={form.passphrase} onChange={event => updateForm('passphrase', event.target.value)} placeholder="Enter passphrase (if required)" />
+                    </div>
                   </label>
                 </>
               )}
@@ -1305,18 +1378,27 @@ export default function SftpManage() {
                   </section>
                 </div>
               )}
-              <label className="text-xs font-semibold text-slate-700">SHA-256 host-key fingerprint
-                <input required value={form.hostKeySha256} onChange={event => updateForm('hostKeySha256', event.target.value)} placeholder="SHA256:..." className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs font-normal" />
+              <label className="sftp-field">SHA-256 host-key fingerprint
+                <div className="sftp-input-wrap">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M4.3 9a8 8 0 0 1 15.4 0M4.3 15a8 8 0 0 0 15.4 0M12 3v18"/></svg>
+                  <input value={form.hostKeySha256} onChange={event => updateForm('hostKeySha256', event.target.value)} placeholder="Enter fingerprint (optional)" className="font-mono" />
+                </div>
               </label>
-              <label className="text-xs font-semibold text-slate-700 sm:col-span-2">Remote root directory
-                <input required value={form.remoteDirectory} onChange={event => updateForm('remoteDirectory', event.target.value)} placeholder="/backups/dbmanager" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm font-normal" />
+              <label className="sftp-field">Remote root directory
+                <div className="sftp-input-wrap">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3Z"/></svg>
+                  <input required value={form.remoteDirectory} onChange={event => updateForm('remoteDirectory', event.target.value)} placeholder="/backups/" className="font-mono" />
+                </div>
               </label>
-              <label className="text-xs font-semibold text-slate-700 sm:col-span-2">Description
-                <input maxLength="240" value={form.description} onChange={event => updateForm('description', event.target.value)} placeholder="Optional connection purpose" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal" />
+              <label className="sftp-field">Description
+                <div className="sftp-input-wrap">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                  <input maxLength="240" value={form.description} onChange={event => updateForm('description', event.target.value)} placeholder="Optional connection purpose" />
+                </div>
               </label>
-              <fieldset className="sm:col-span-2">
+              <fieldset className="sftp-mappings sftp-wide">
                 <legend className="text-xs font-semibold text-slate-700">Optional database backup mappings</legend>
-                <div className="mt-2 grid max-h-32 gap-2 overflow-y-auto rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+                <div className="sftp-mapping-list">
                   {databaseConnections.map(connection => (
                     <label key={connection._id} className="flex items-center gap-2 text-xs text-slate-600">
                       <input
@@ -1332,10 +1414,19 @@ export default function SftpManage() {
                   {!databaseConnections.length && <p className="text-xs text-slate-400">No database connections available.</p>}
                 </div>
               </fieldset>
-              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4 sm:col-span-2">
-                {!editingId && <button type="button" disabled={saving} onClick={testFormConnection} className="rounded-lg border border-blue-200 px-4 py-2 text-xs font-bold text-blue-700 disabled:opacity-50">{saving ? 'Testing?' : 'Test Connection'}</button>}
-                <button type="button" onClick={() => setFormOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600">Cancel</button>
-                <button type="submit" disabled={saving || (!editingId && testedSignature !== JSON.stringify(connectionPayload(form)))} className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{saving ? 'Saving?' : editingId ? 'Save & Verify' : 'Save Connection'}</button>
+              <div className="sftp-modal-footer sftp-wide">
+                <button type="button" onClick={() => setFormOpen(false)} className="sftp-btn sftp-btn-cancel">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  Cancel
+                </button>
+                {!editingId && <button type="button" disabled={saving} onClick={testFormConnection} className="sftp-btn sftp-btn-test">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                  {saving ? 'Testing...' : 'Test Connection'}
+                </button>}
+                <button type="submit" disabled={saving || (!editingId && testedSignature !== JSON.stringify(connectionPayload(form)))} className="sftp-btn sftp-btn-save">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M5 3h12l3 3v15H5Z"/><path d="M8 3v6h8V3M8 21v-6h8v6"/></svg>
+                  {saving ? 'Saving...' : editingId ? 'Save & Verify' : 'Save Connection'}
+                </button>
               </div>
             </form>
           </section>

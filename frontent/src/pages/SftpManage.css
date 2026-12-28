@@ -1,0 +1,459 @@
+.sftp-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(5px);
+}
+
+.sftp-modal {
+  width: min(960px, calc(100vw - 36px));
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+  font-family: 'Outfit', ui-sans-serif, system-ui, sans-serif;
+  color: #1e3a5f;
+}
+
+.sftp-modal-header {
+  position: relative;
+  min-height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 22px;
+  overflow: hidden;
+  border-radius: 17px 17px 0 0;
+  background:
+    linear-gradient(135deg, rgba(255,255,255,.96) 0%, rgba(245,249,255,.95) 58%, rgba(221,235,255,.9) 100%);
+  border-bottom: 1px solid #edf2f8;
+}
+
+.sftp-modal-header::after {
+  content: "";
+  position: absolute;
+  right: -70px;
+  bottom: -95px;
+  width: 320px;
+  height: 180px;
+  border: 36px solid rgba(196, 213, 239, 0.28);
+  border-radius: 50%;
+  transform: rotate(-20deg);
+  pointer-events: none;
+}
+
+.sftp-modal-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+  z-index: 1;
+}
+
+.sftp-modal-heading h2 {
+  margin: 0;
+  color: #173a66;
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -0.3px;
+}
+
+.sftp-modal-heading p {
+  margin: 4px 0 0;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.sftp-modal-icon {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 52px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #fff;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.24);
+}
+
+.sftp-modal-close {
+  position: relative;
+  z-index: 2;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #334155;
+  cursor: pointer;
+}
+
+.sftp-modal-close:hover {
+  background: #edf2f8;
+}
+
+.sftp-modal-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 16px;
+  padding: 18px 22px 0;
+}
+
+.sftp-field,
+.sftp-key-upload {
+  min-width: 0;
+  color: #23466f;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.sftp-required {
+  color: #ef4444;
+  margin-left: 3px;
+}
+
+.sftp-input-wrap {
+  height: 46px;
+  display: flex;
+  align-items: center;
+  margin-top: 7px;
+  border: 1.5px solid #dce5ef;
+  border-radius: 11px;
+  background: #fff;
+  transition: border-color .16s, box-shadow .16s;
+}
+
+.sftp-input-wrap:focus-within {
+  border-color: #93b9fa;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.09);
+}
+
+.sftp-input-wrap svg {
+  width: 18px;
+  height: 18px;
+  margin-left: 13px;
+  flex: 0 0 18px;
+  fill: none;
+  stroke: #4f7db8;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sftp-input-wrap input {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  padding: 0 12px 0 10px;
+  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.sftp-input-wrap input::placeholder {
+  color: #94a3b8;
+}
+
+.sftp-auth {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #23466f;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.sftp-auth legend {
+  margin-bottom: 8px;
+}
+
+.sftp-auth-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sftp-auth-options button {
+  min-height: 70px;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 22px;
+  align-items: center;
+  gap: 10px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  padding: 10px 12px;
+  text-align: left;
+  color: #334155;
+  cursor: pointer;
+}
+
+.sftp-auth-options button.is-active {
+  border-color: #60a5fa;
+  background: #eff6ff;
+  box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.12);
+}
+
+.sftp-auth-options strong,
+.sftp-auth-options small {
+  display: block;
+}
+
+.sftp-auth-options strong {
+  color: #1e3a5f;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.sftp-auth-options small {
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.sftp-auth-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: #edf4ff;
+  color: #2563eb;
+}
+
+.sftp-auth-icon svg {
+  width: 21px;
+  height: 21px;
+}
+
+.sftp-auth-options button.is-active .sftp-radio {
+  background: #2563eb;
+  border-color: #2563eb;
+  box-shadow: inset 0 0 0 4px #fff;
+}
+
+.sftp-radio {
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid #aebbd0;
+  border-radius: 50%;
+  justify-self: end;
+}
+
+.sftp-wide {
+  grid-column: 1 / -1;
+}
+
+.sftp-key-upload label {
+  display: block;
+  margin-bottom: 7px;
+}
+
+.sftp-dropzone {
+  position: relative;
+  min-height: 112px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 3px;
+  border: 1.5px dashed #93b4ef;
+  border-radius: 12px;
+  background: #f8fbff;
+  color: #23466f;
+  text-align: center;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.sftp-dropzone:hover {
+  border-color: #4f86df;
+  background: #f3f8ff;
+}
+
+.sftp-dropzone input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.sftp-dropzone small {
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sftp-upload-icon {
+  width: 38px;
+  height: 38px;
+  color: #2563eb;
+  margin-bottom: 2px;
+}
+
+.sftp-mappings {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #23466f;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.sftp-mapping-list {
+  max-height: 118px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.sftp-mapping-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.sftp-mapping-list input {
+  width: 15px;
+  height: 15px;
+  accent-color: #2563eb;
+}
+
+.sftp-modal-footer {
+  position: sticky;
+  bottom: 0;
+  min-height: 76px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin: 2px -22px 0;
+  padding: 14px 22px;
+  border-top: 1px solid #edf2f7;
+  background: rgba(255,255,255,.97);
+  backdrop-filter: blur(8px);
+}
+
+.sftp-btn {
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 9px;
+  padding: 0 16px;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform .16s, box-shadow .16s, background .16s;
+}
+
+.sftp-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.sftp-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.sftp-btn:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+.sftp-btn-cancel {
+  border: 1.5px solid #d8e2ef;
+  background: #fff;
+  color: #475569;
+}
+
+.sftp-btn-test {
+  border: 1.5px solid #b9c8fb;
+  background: #fff;
+  color: #3154a5;
+}
+
+.sftp-btn-save {
+  border: 0;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(37, 99, 235, .22);
+}
+
+@media (max-width: 700px) {
+  .sftp-modal-overlay {
+    padding: 8px;
+  }
+
+  .sftp-modal {
+    width: 100%;
+    max-height: calc(100vh - 16px);
+  }
+
+  .sftp-modal-header {
+    min-height: 82px;
+    padding: 14px;
+  }
+
+  .sftp-modal-icon {
+    width: 44px;
+    height: 44px;
+    flex-basis: 44px;
+  }
+
+  .sftp-modal-heading h2 {
+    font-size: 18px;
+  }
+
+  .sftp-modal-form {
+    grid-template-columns: 1fr;
+    gap: 13px;
+    padding: 14px 14px 0;
+  }
+
+  .sftp-modal-form > * {
+    grid-column: 1;
+  }
+
+  .sftp-auth-options,
+  .sftp-mapping-list {
+    grid-template-columns: 1fr;
+  }
+
+  .sftp-modal-footer {
+    margin-left: -14px;
+    margin-right: -14px;
+    padding: 12px 14px;
+  }
+
+  .sftp-btn {
+    flex: 1;
+    padding: 0 8px;
+  }
+}
