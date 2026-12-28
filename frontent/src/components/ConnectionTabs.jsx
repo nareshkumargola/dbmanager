@@ -117,7 +117,7 @@ export default function ConnectionTabs({ connections = [] }) {
       nameIndexes.set(tab.name, index);
       return {
         ...tab,
-        label: nameCounts.get(tab.name) > 1 ? `${tab.name} (${index})` : tab.name,
+        label: nameCounts.get(tab.name) > 1 ? `${tab.name} ${index}` : tab.name,
       };
     });
   }, [tabs, connectionsById]);
@@ -158,6 +158,13 @@ export default function ConnectionTabs({ connections = [] }) {
                 aria-current={isActive ? 'page' : undefined}
                 className="flex min-w-0 items-center gap-2 py-1 text-left"
               >
+                {isActive && (
+                  <span
+                    aria-label="Active connection"
+                    title="Active connection"
+                    className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.16)]"
+                  />
+                )}
                 <span className="truncate">{tab.label}</span>
                 {tab.type && <span className="shrink-0 text-[10px] uppercase text-slate-400">{tab.type}</span>}
               </button>

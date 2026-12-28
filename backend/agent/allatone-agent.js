@@ -28,6 +28,7 @@ const path = require('path');
 
 const VERSION = '1.0.1';
 const MAX_BUFFERED = 4 * 1024 * 1024;
+const MAX_FRAME = 256 * 1024;
 const OPEN_TIMEOUT_MS = 10000;
 const MAX_FRAME = 256 * 1024;
 
