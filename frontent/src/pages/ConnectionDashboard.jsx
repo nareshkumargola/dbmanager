@@ -748,18 +748,17 @@ export default function ConnectionDashboard() {
   const insertSuggestion = (textareaRefToUse, selectedSuggestionOverride) => {
     const textarea = textareaRefToUse.current;
     if (!textarea || suggestions.length === 0) return;
-    const val = textarea.value;
-    const selectedSuggestion = selectedSuggestionOverride ?? suggestions[suggestionsActiveIndex];
+    const selectedSuggestion = selectedSuggestionOverride ?? suggestions[suggestionsActiveIndex] ?? suggestions[0];
     if (!selectedSuggestion) return;
     const start = suggestionReplacementRef.current.start;
     const end = suggestionReplacementRef.current.end;
-    const before = val.substring(0, start);
-    const after = val.substring(end);
-    setQuery(before + selectedSuggestion + ' ' + after);
+    const insertedText = `${selectedSuggestion} `;
+    textarea.setRangeText(insertedText, start, end, 'end');
+    setQuery(textarea.value);
     setShowSuggestions(false);
     setTimeout(() => {
       textarea.focus();
-      const newCursorPos = before.length + String(selectedSuggestion).length + 1;
+      const newCursorPos = start + insertedText.length;
       textarea.setSelectionRange(newCursorPos, newCursorPos);
     }, 0);
   };
@@ -825,9 +824,11 @@ export default function ConnectionDashboard() {
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setSuggestionsActiveIndex(prev => (prev - 1 + suggestions.length) % suggestions.length);
-      } else if (e.key === 'Enter' || e.key === 'Tab') {
+      } else if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
+        e.stopPropagation();
         insertSuggestion(textareaRefToUse);
+        return;
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setShowSuggestions(false);

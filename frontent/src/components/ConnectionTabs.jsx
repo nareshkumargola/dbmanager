@@ -11,7 +11,9 @@ const readTabs = (key) => {
       if (!tab || typeof tab.id !== 'string' || typeof tab.to !== 'string') return false;
       try {
         const url = new URL(tab.to, window.location.origin);
-        return url.origin === window.location.origin && getConnectionId(url.pathname) === tab.id;
+        if (url.origin !== window.location.origin) return false;
+        if (tab.id === 'app:sftp') return url.pathname === '/sftp';
+        return getConnectionId(url.pathname) === tab.id;
       } catch {
         return false;
       }
@@ -20,6 +22,29 @@ const readTabs = (key) => {
     console.error('Could not restore open connection tabs:', error);
     return [];
   }
+};
+
+const APP_TAB_DETAILS = {
+  'app:sftp': {
+    name: 'SFTP Management',
+    type: 'SFTP',
+  },
+};
+
+const updateAppTab = (tabs, id, to) => {
+  const current = tabs.find((tab) => tab.id === id);
+  if (current) {
+    if (current.to === to) return tabs;
+    return tabs.map((tab) => tab.id === id ? { ...tab, to } : tab);
+  }
+  return [...tabs, {
+    id,
+    to,
+    name: APP_TAB_DETAILS[id].name,
+    type: APP_TAB_DETAILS[id].type,
+    instanceId: `${id}-tab-1`,
+    tabNumber: 1,
+  }];
 };
 
 export default function ConnectionTabs({ connections = [] }) {
@@ -33,15 +58,18 @@ export default function ConnectionTabs({ connections = [] }) {
     tabs: readTabs(storageKey),
   }));
   const activeConnectionId = getConnectionId(location.pathname);
+  const activeAppId = location.pathname === '/sftp' ? 'app:sftp' : null;
   const activePath = `${location.pathname}${location.search}${location.hash}`;
   const activeTabInstance = getConnectionTabInstance(location.search);
   let tabs = tabState.tabs;
   if (tabState.storageKey !== storageKey) {
     tabs = readTabs(storageKey);
     if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath, activeTabInstance);
+    if (activeAppId) tabs = updateAppTab(tabs, activeAppId, activePath);
     setTabState({ storageKey, route: activePath, tabs });
   } else if (tabState.route !== activePath) {
     if (activeConnectionId) tabs = updateConnectionTab(tabs, activeConnectionId, activePath, activeTabInstance);
+    if (activeAppId) tabs = updateAppTab(tabs, activeAppId, activePath);
     setTabState({ ...tabState, route: activePath, tabs });
   }
   const connectionsById = useMemo(() => {
@@ -66,8 +94,8 @@ export default function ConnectionTabs({ connections = [] }) {
 
   const connectionTabs = useMemo(() => tabs.map((tab) => ({
     ...tab,
-    name: connectionsById[tab.id]?.name || `Connection ${tab.id.slice(-4)}`,
-    type: connectionsById[tab.id]?.type,
+    name: tab.name || connectionsById[tab.id]?.name || `Connection ${tab.id.slice(-4)}`,
+    type: tab.type || connectionsById[tab.id]?.type,
   })).map((tab) => {
     const sameConnectionCount = tabs.filter((item) => item.id === tab.id).length;
     const sameConnectionIndex = tabs
@@ -95,9 +123,9 @@ export default function ConnectionTabs({ connections = [] }) {
     }));
     const isClosingActiveTab = activeTabInstance
       ? tab.instanceId === activeTabInstance
-      : activeConnectionId === tab.id;
+      : activeConnectionId === tab.id || activeAppId === tab.id;
     if (isClosingActiveTab) {
-      navigate(nextTab?.to || '/connections', { replace: true });
+      navigate(nextTab?.to || (tab.id === 'app:sftp' ? '/dashboard' : '/connections'), { replace: true });
     }
   };
 
@@ -109,7 +137,7 @@ export default function ConnectionTabs({ connections = [] }) {
         {connectionTabs.map((tab) => {
           const isActive = activeTabInstance
             ? tab.instanceId === activeTabInstance
-            : tab.id === activeConnectionId;
+            : tab.id === activeConnectionId || tab.id === activeAppId;
           return (
             <div
               key={tab.instanceId || tab.id}

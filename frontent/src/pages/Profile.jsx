@@ -213,6 +213,7 @@ export default function Profile() {
   const preferences = {
     defaultLanding: '/dashboard',
     sidebarOpenByDefault: false,
+    navbarAutoHide: true,
     reduceMotion: false,
     fontSize: 'default',
     ...(user?.preferences || {}),
@@ -716,6 +717,21 @@ export default function Profile() {
                   disabled={savingPreference === 'sidebarOpenByDefault'}
                   onClick={() => savePreference('sidebarOpenByDefault', !preferences.sidebarOpenByDefault)}
                   className={`pf-switch ${preferences.sidebarOpenByDefault ? 'is-on' : ''}`}
+                />
+              </div>
+              <div className="mt-5 pf-setting-row">
+                <div>
+                  <p className="text-[13px] font-semibold">Hide navbar while scrolling</p>
+                  <p className="text-[12px] text-slate-500">Hide the top navbar on scroll down and bring it back on scroll up.</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={preferences.navbarAutoHide}
+                  aria-label="Hide navbar while scrolling"
+                  disabled={savingPreference === 'navbarAutoHide'}
+                  onClick={() => savePreference('navbarAutoHide', !preferences.navbarAutoHide)}
+                  className={`pf-switch ${preferences.navbarAutoHide ? 'is-on' : ''}`}
                 />
               </div>
             </div>

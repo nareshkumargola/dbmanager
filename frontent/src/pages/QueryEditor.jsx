@@ -772,21 +772,20 @@ function QueryEditorContent({ user, location }) {
   };
 
   const selectSuggestion = (selectedToken) => {
-    if (textareaRef.current) {
-      const start = suggestionReplacementRef.current.start;
-      const end = suggestionReplacementRef.current.end;
-      const newQuery = query.substring(0, start) + selectedToken + query.substring(end);
-      setQuery(newQuery);
-      setShowSuggestions(false);
-      
-      setTimeout(() => {
-        if (textareaRef.current) {
-          textareaRef.current.focus();
-          const newCursorPos = start + String(selectedToken).length;
-          textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
-        }
-      }, 50);
-    }
+    const textarea = textareaRef.current;
+    if (!textarea || !selectedToken) return;
+    const { start, end } = suggestionReplacementRef.current;
+    const token = String(selectedToken);
+    textarea.setRangeText(token, start, end, 'end');
+    setQuery(textarea.value);
+    setShowSuggestions(false);
+
+    requestAnimationFrame(() => {
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      const newCursorPos = start + token.length;
+      textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
+    });
   };
 
   const handleCSVFileChange = (e) => {
@@ -1012,9 +1011,9 @@ function QueryEditorContent({ user, location }) {
         setSelectedSuggestionIdx(prev => (prev - 1 + suggestions.length) % suggestions.length);
         return;
       }
-      if (e.key === 'Tab' || e.key === 'Enter') {
+      if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') {
         e.preventDefault();
-        selectSuggestion(suggestions[selectedSuggestionIdx]);
+        selectSuggestion(suggestions[selectedSuggestionIdx] ?? suggestions[0]);
         return;
       }
       if (e.key === 'Escape') {

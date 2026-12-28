@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import AppNavbar from './AppNavbar';
 import AppSidebar from './AppSidebar';
+import AppFooter from './AppFooter';
 import PageBoundary from './PageBoundary';
 import { useNavbar } from '../context/NavbarContext';
 import { useTrackPageHistory } from '../utils/navHistory';
@@ -44,7 +45,10 @@ export default function Layout() {
   if (isCustomLayout) {
     return (
       <div className="min-h-screen bg-[#f4f7fb] flex flex-col">
-        <PageBoundary><Outlet /></PageBoundary>
+        <div className="flex-1 flex flex-col min-h-0">
+          <PageBoundary><Outlet /></PageBoundary>
+        </div>
+        <AppFooter />
       </div>
     );
   }
@@ -60,6 +64,7 @@ export default function Layout() {
       <div className={`flex-1 flex flex-col min-h-0 ${location.pathname === '/profile' ? '' : 'overflow-y-auto'}`}>
         <PageBoundary><Outlet /></PageBoundary>
       </div>
+      <AppFooter />
     </div>
   );
 }
