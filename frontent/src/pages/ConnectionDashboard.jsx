@@ -37,6 +37,22 @@ const ENGINE_LABELS = { mysql: 'MySQL', postgresql: 'PostgreSQL', mongodb: 'Mong
 // Size change under the Database Size card, e.g. "1.25 MB"
 const formatTrendSize = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Number(mb).toFixed(2)} MB`);
 
+const getTablesWithMetadata = (objects, tables, tableDetails) => {
+  const rawList = objects?.result?.tables || objects?.result?.collections || [];
+  return tables.map((tableName) => {
+    const detail = tableDetails.find((item) => item.table === tableName);
+    const rawObject = rawList.find((item) => (
+      typeof item === 'object'
+      && (item.name === tableName || item.table_name === tableName || Object.values(item)[0] === tableName)
+    ));
+    return {
+      name: tableName,
+      rows: detail ? detail.rows : (rawObject?.rows ?? rawObject?.count ?? null),
+      sizeMB: detail ? detail.sizeMB : (rawObject?.sizeMB ?? null),
+    };
+  });
+};
+
 // import {
 
 //   LineChart, Line, BarChart, Bar,
@@ -965,10 +981,6 @@ export default function ConnectionDashboard() {
   const [historyStatus, setHistoryStatus] = useState('all');
   const [expandedHistory, setExpandedHistory] = useState({});
 
-  // Monitoring
-  const [monitorData, setMonitorData] = useState(null);
-  const [, setMonitorLoading] = useState(false);
-  const [, setMonitorHistory] = useState([]);
   const [tableDetails, setTableDetails] = useState([]);
   const [tableDetailsOffset, setTableDetailsOffset] = useState(0);
   const [, setTableDetailsHasMore] = useState(false);
@@ -1705,227 +1717,6 @@ export default function ConnectionDashboard() {
     }
   };
 
-  const fetchMonitoring = async () => {
-    setMonitorLoading(true);
-    try {
-      const [res, histRes] = await Promise.all([
-        API.get(`/monitor/${id}${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`),
-        API.get(`/monitor/${id}/history${activeDb ? `?database=${encodeURIComponent(activeDb)}` : ''}`),
-      ]);
-      const newData = res.data.data;
-      setMonitorData(newData);
-
-      // Store hourly data if available
-      if (histRes.data.hourly) {
-        setMonitorHistory(histRes.data.hourly);
-      }
-
-      setMonitorHistory(prev => {
-        const time = new Date().toLocaleTimeString('en-IN', {
-          hour: '2-digit', minute: '2-digit', second: '2-digit'
-        });
-        const newPoint = {
-          time,
-          connections: newData.activeConnections,
-          qps: newData.queriesPerSecond || 0,
-        };
-        const updated = [...prev, newPoint];
-        return updated.slice(-10);
-      });
-
-    } catch (err) {
-      console.error('Monitor error:', err);
-    } finally {
-      setMonitorLoading(false);
-    }
-  };
-
-  const downloadMonitoringPDF = async () => {
-    if (!monitorData) {
-      alert('Please load data first');
-      return;
-    }
-
-    const element = document.createElement('div');
-    element.style.padding = '20px';
-    element.style.fontFamily = 'Arial, sans-serif';
-    element.style.fontSize = '12px';
-    element.innerHTML = `
-      <h1 style="text-align: center; margin-bottom: 30px;">📊 Database Monitoring Report</h1>
-      
-      <div style="margin-bottom: 20px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 14px; border-radius: 8px; font-size: 13px;">
-        <div style="font-size: 16px; font-weight: bold; margin-bottom: 8px; color: #0f172a; display: flex; items-center; gap: 8px;">
-          ${getTypeIcon(dbType)} ${objects?.name || 'Database Connection'}
-        </div>
-        <strong>Engine / Type:</strong> ${getTypeIcon(dbType)} ${dbType?.toUpperCase() || 'N/A'}<br/>
-        <strong>Host IP / Port:</strong> 📍 ${objects?.host || 'localhost'}:${objects?.port || (dbType === 'postgresql' ? 5432 : 3306)}<br/>
-        <strong>Database / Schema:</strong> ${activeDb || stats?.database || 'All'}<br/>
-        <strong>Report Generated:</strong> 📅 ${new Date().toLocaleString('en-IN')}<br/>
-      </div>
-
-      ${dbType === 'mysql' ? `
-        <h2 style="border-bottom: 2px solid #333; padding-bottom: 10px;">🐬 MySQL Metrics</h2>
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Server IP / Host</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">📍 ${objects?.host || 'localhost'}:${objects?.port || 3306}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Active Connections</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.activeConnections} / ${monitorData.maxConnections}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Connection Usage %</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${Math.round((monitorData.activeConnections / monitorData.maxConnections) * 100)}%</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Queries Per Second</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.queriesPerSecond}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Slow Queries</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.slowQueries}</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Database Size</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.sizeMB} MB</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Total Tables</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.totalTables}</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Uptime</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${Math.floor(monitorData.uptime / 3600)}h ${Math.floor((monitorData.uptime % 3600) / 60)}m</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Bytes Sent</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${(monitorData.bytesSent / 1024 / 1024).toFixed(2)} MB</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Bytes Received</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${(monitorData.bytesReceived / 1024 / 1024).toFixed(2)} MB</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Cache Hit Rate</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.cacheHitRate}%</td>
-          </tr>
-        </table>
-
-        ${tableDetails && tableDetails.length > 0 ? `
-          <h3 style="border-bottom: 1px solid #999; padding-bottom: 8px;">Top 10 Tables by Size</h3>
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 11px;">
-            <thead>
-              <tr style="background: #f0f0f0;">
-                <th style="border: 1px solid #ddd; padding: 6px; text-align: left;">Table</th>
-                <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Rows</th>
-                <th style="border: 1px solid #ddd; padding: 6px; text-align: right;">Size (MB)</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${tableDetails.map((table, i) => `
-                <tr style="${i % 2 === 0 ? 'background: #f9f9f9;' : ''}">
-                  <td style="border: 1px solid #ddd; padding: 6px;">${table.table}</td>
-                  <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${table.rows !== null && table.rows !== undefined && Number.isFinite(Number(table.rows)) ? Number(table.rows).toLocaleString() : 'N/A'}</td>
-                  <td style="border: 1px solid #ddd; padding: 6px; text-align: right;">${table.sizeMB}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        ` : ''}
-      ` : ''}
-
-      ${dbType === 'postgresql' ? `
-        <h2 style="border-bottom: 2px solid #333; padding-bottom: 10px;">🐘 PostgreSQL Metrics</h2>
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-          <tr style="background: #eef2ff;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Database Logo &amp; Engine</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px; font-weight: bold; color: #4338ca;">🐘 PostgreSQL Database Engine</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Server Host / IP Address</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px; font-family: monospace; font-weight: bold; color: #1e293b;">📍 ${objects?.host || 'localhost'}:${objects?.port || 5432}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Active Connections</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.activeConnections} / ${monitorData.maxConnections}</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Database Size</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.size}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Total Tables</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.totalTables}</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Commits</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.commits ? monitorData.commits.toLocaleString() : '0'}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Rollbacks</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.rollbacks ? monitorData.rollbacks.toLocaleString() : '0'}</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Blocks Read</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.blocksRead ? monitorData.blocksRead.toLocaleString() : '0'}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Blocks Hit</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.blocksHit ? monitorData.blocksHit.toLocaleString() : '0'}</td>
-          </tr>
-        </table>
-      ` : ''}
-
-      ${dbType === 'mongodb' ? `
-        <h2 style="border-bottom: 2px solid #333; padding-bottom: 10px;">MongoDB Metrics</h2>
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Active Connections</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.activeConnections} / ${monitorData.maxConnections}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Total Collections</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.totalCollections}</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Total Documents</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.totalDocuments.toLocaleString()}</td>
-          </tr>
-          <tr style="background: #f9f9f9;">
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Database Size</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${monitorData.sizeMB} MB</td>
-          </tr>
-          <tr>
-            <td style="border: 1px solid #ddd; padding: 8px;"><strong>Uptime</strong></td>
-            <td style="border: 1px solid #ddd; padding: 8px;">${Math.round(monitorData.uptime / 60)} minutes</td>
-          </tr>
-        </table>
-      ` : ''}
-
-      <div style="margin-top: 30px; padding-top: 20px; border-top: 2px solid #999; font-size: 10px; color: #666;">
-        <p>Generated by Database Manager | ${new Date().toLocaleString('en-IN')}</p>
-      </div>
-    `;
-
-    const options = {
-      margin: 10,
-      filename: `monitoring-${objects?.name || 'database'}-${new Date().getTime()}.pdf`,
-      image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2 },
-      jsPDF: { orientation: 'portrait', unit: 'mm', format: 'a4' }
-    };
-
-    try {
-      const mod = await import('html2pdf.js');
-      const html2pdf = mod.default || mod;
-      html2pdf().set(options).from(element).save();
-    } catch (e) {
-      console.error('PDF generation failed', e);
-      alert('PDF generation failed: ' + (e.message || e));
-    }
-  };
-
   const refreshDatabaseObjects = async () => {
     if (!activeDb) return;
     try {
@@ -2195,14 +1986,6 @@ export default function ConnectionDashboard() {
     return [];
   };
 
-  const getTypeIcon = (type) => {
-    if (type === 'mysql') return '🐬';
-    if (type === 'postgresql') return '🐘';
-    if (type === 'mongodb') return '🍃';
-    if (type === 'oracle') return '🔴';
-    return '🗄️';
-  };
-
   const dbType = objects?.type;
   const tables = getTablesArray();
   const totalTablesCount = Number(objects?.result?.totalTables ?? tables.length);
@@ -2247,19 +2030,6 @@ export default function ConnectionDashboard() {
     }
   };
 
-  const getTablesWithMetadata = useCallback(() => {
-    const rawList = objects?.result?.tables || objects?.result?.collections || [];
-    return tables.map(tableName => {
-      const detail = tableDetails.find(d => d.table === tableName);
-      const rawObj = rawList.find(t => (typeof t === 'object' && (t.name === tableName || t.table_name === tableName || Object.values(t)[0] === tableName)));
-      return {
-        name: tableName,
-        rows: detail ? detail.rows : (rawObj?.rows ?? rawObj?.count ?? null),
-        sizeMB: detail ? detail.sizeMB : (rawObj?.sizeMB ?? null)
-      };
-    });
-  }, [objects, tables, tableDetails]);
-
   const [tablesListSortCol, setTablesListSortCol] = useState(null);
   const [tablesListSortDir, setTablesListSortDir] = useState(null); // 'asc' | 'desc' | null
 
@@ -2280,7 +2050,7 @@ export default function ConnectionDashboard() {
     setTablesListPage(1);
   };
 
-  const processedTablesList = getTablesWithMetadata()
+  const processedTablesList = getTablesWithMetadata(objects, tables, tableDetails)
     .filter(t => t.name.toLowerCase().includes(tableSearch.toLowerCase()))
     .sort((a, b) => {
       if (!tablesListSortCol || !tablesListSortDir) return 0;
@@ -2305,9 +2075,9 @@ export default function ConnectionDashboard() {
     return !!user.permissions[permKey];
   };
 
-  const displayedLargestTables = useMemo(() => {
+  const displayedLargestTables = (() => {
     let list;
-    const metaList = getTablesWithMetadata();
+    const metaList = getTablesWithMetadata(objects, tables, tableDetails);
 
     if (tableDetails && tableDetails.length > 0) {
       list = tableDetails.map((t) => {
@@ -2362,7 +2132,7 @@ export default function ConnectionDashboard() {
       ...t,
       percentage: Math.max(12, Math.min(100, Math.round(((t.sizeMB || 0) / maxVal) * 100))),
     }));
-  }, [tableDetails, tables, objects, tableSearchQuery, tableSortOrder]);
+  })();
 
   const refreshDatabases = async () => {
     try {
