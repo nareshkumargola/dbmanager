@@ -1221,17 +1221,25 @@ export default function ConnectionDashboard() {
     }
   };
 
-  const loadDetailedObjects = async () => {
+  const loadDetailedObjects = async (category = null) => {
     if (!activeDb) return;
     try {
-      const res = await API.get(`/connections/${id}/objects?database=${encodeURIComponent(activeDb)}`);
-      setObjects((prev) => ({
-        ...res.data,
-        result: {
-          ...res.data.result,
-          totalTables: res.data.result?.totalTables ?? prev?.result?.totalTables,
-        },
-      }));
+      const categoryQuery = category ? `&category=${encodeURIComponent(category)}` : '';
+      const res = await API.get(`/connections/${id}/objects?database=${encodeURIComponent(activeDb)}${categoryQuery}`);
+      setObjects((prev) => {
+        const result = category
+          ? {
+            ...res.data.result,
+            ...prev?.result,
+            [category]: res.data.result?.[category] || [],
+            totalTables: res.data.result?.totalTables ?? prev?.result?.totalTables,
+          }
+          : {
+            ...res.data.result,
+            totalTables: res.data.result?.totalTables ?? prev?.result?.totalTables,
+          };
+        return { ...prev, ...res.data, result };
+      });
     } catch {
       setError('Failed to load database metadata');
     }
@@ -1243,7 +1251,7 @@ export default function ConnectionDashboard() {
     setObjectsPage(1);
     setSelectedTable(null);
     setActiveTab('table');
-    await loadDetailedObjects();
+    await loadDetailedObjects(category);
   };
 
   const loadMoreDatabaseTables = async () => {

@@ -447,6 +447,11 @@ exports.getDatabaseObjects = async (req, res) => {
     const database = req.query.database || connection.database;
     const summaryOnly = req.query.summary === 'true';
     const exactCounts = req.query.exactCounts === 'true';
+    const category = req.query.category || null;
+    const objectCategories = ['tables', 'views', 'procedures', 'functions', 'triggers', 'indexes', 'constraints'];
+    if (category && !objectCategories.includes(category)) {
+      return res.status(400).json({ message: 'Invalid database object category.' });
+    }
     const requestedTableLimit = Number.parseInt(req.query.tableLimit, 10);
     const tableLimit = Number.isFinite(requestedTableLimit) ? Math.min(Math.max(requestedTableLimit, 1), 1000) : 100;
     const requestedTableOffset = Number.parseInt(req.query.tableOffset, 10);
@@ -628,42 +633,44 @@ exports.getDatabaseObjects = async (req, res) => {
 
     else if (type === 'postgresql') {
       let tables = [], views = [], procedures = [], functions = [], triggers = [], indexes = [], constraints = [];
-      try {
-        // Sizes by oid: a schema this login cannot use must not empty the whole list
-        const tablesRes = { rows: await pgCatalog.listTables(conn, { limit: tableLimit, offset: tableOffset, order: 'name' }) };
+      if (!category || category === 'tables') {
+        try {
+          // Sizes by oid: a schema this login cannot use must not empty the whole list
+          const tablesRes = { rows: await pgCatalog.listTables(conn, { limit: tableLimit, offset: tableOffset, order: 'name' }) };
 
-        tables = await Promise.all(
-          tablesRes.rows.map(async (r) => {
-            const schema = r.table_schema || 'public';
-            const tableName = r.table_name;
-            const displayName = schema === 'public' ? tableName : `${schema}.${tableName}`;
-            const formattedTable = `"${schema}"."${tableName}"`;
-            let rowCount = Math.max(0, Math.round(parseFloat(r.row_estimate || 0)));
+          tables = await Promise.all(
+            tablesRes.rows.map(async (r) => {
+              const schema = r.table_schema || 'public';
+              const tableName = r.table_name;
+              const displayName = schema === 'public' ? tableName : `${schema}.${tableName}`;
+              const formattedTable = `"${schema}"."${tableName}"`;
+              let rowCount = Math.max(0, Math.round(parseFloat(r.row_estimate || 0)));
 
-            if (exactCounts) {
-              try {
-                const cntRes = await conn.query(`SELECT COUNT(*) FROM ${formattedTable}`);
-                rowCount = parseInt(cntRes.rows[0]?.count || rowCount);
-              } catch (e) {}
-            }
+              if (exactCounts) {
+                try {
+                  const cntRes = await conn.query(`SELECT COUNT(*) FROM ${formattedTable}`);
+                  rowCount = parseInt(cntRes.rows[0]?.count || rowCount);
+                } catch (e) {}
+              }
 
-            const sizeBytes = parseInt(r.size_bytes || 0);
-            const sizeMB = parseFloat((sizeBytes / 1024 / 1024).toFixed(4));
+              const sizeBytes = parseInt(r.size_bytes || 0);
+              const sizeMB = parseFloat((sizeBytes / 1024 / 1024).toFixed(4));
 
-            return {
-              name: displayName,
-              table_name: displayName,
-              table: displayName,
-              schema,
-              rows: rowCount,
-              sizeMB,
-              sizeBytes
-            };
-          })
-        );
-      } catch (e) {
-        console.warn('PostgreSQL table list failed:', e.message);
-        tables = [];
+              return {
+                name: displayName,
+                table_name: displayName,
+                table: displayName,
+                schema,
+                rows: rowCount,
+                sizeMB,
+                sizeBytes
+              };
+            })
+          );
+        } catch (e) {
+          console.warn('PostgreSQL table list failed:', e.message);
+          tables = [];
+        }
       }
 
       if (summaryOnly) {
@@ -680,7 +687,7 @@ exports.getDatabaseObjects = async (req, res) => {
       }
 
       // Views + Materialized Views
-      try {
+      if (!category || category === 'views') try {
         const viewsRes = await conn.query(`
           SELECT viewname AS name, schemaname AS schema, definition
           FROM pg_views
@@ -712,7 +719,7 @@ exports.getDatabaseObjects = async (req, res) => {
       } catch (e) { views = []; }
 
       // Procedures
-      try {
+      if (!category || category === 'procedures') try {
         const procRes = await conn.query(`
           SELECT p.proname AS name, n.nspname AS schema, pg_get_functiondef(p.oid) AS definition
           FROM pg_proc p
@@ -724,7 +731,7 @@ exports.getDatabaseObjects = async (req, res) => {
       } catch (e) { procedures = []; }
 
       // Functions
-      try {
+      if (!category || category === 'functions') try {
         const funcRes = await conn.query(`
           SELECT p.proname AS name, n.nspname AS schema, pg_get_function_result(p.oid) AS return_type, pg_get_functiondef(p.oid) AS definition
           FROM pg_proc p
@@ -736,13 +743,13 @@ exports.getDatabaseObjects = async (req, res) => {
       } catch (e) { functions = []; }
 
       // Triggers
-      try {
+      if (!category || category === 'triggers') try {
         const trigRows = await pgCatalog.listTriggers(conn);
         triggers = trigRows.map(t => ({ name: t.name, event: t.event, tableName: t.schema === 'public' ? t.table_name : `${t.schema}.${t.table_name}`, statement: t.statement }));
       } catch (e) { triggers = []; }
 
       // Indexes
-      try {
+      if (!category || category === 'indexes') try {
         const idxRes = await conn.query(`
           SELECT indexname AS name, tablename AS table_name, schemaname AS schema, indexdef AS definition
           FROM pg_indexes
@@ -753,7 +760,7 @@ exports.getDatabaseObjects = async (req, res) => {
       } catch (e) { indexes = []; }
 
       // Constraints
-      try {
+      if (!category || category === 'constraints') try {
         const constRes = { rows: await pgCatalog.listConstraints(conn) };
         constraints = constRes.rows.map(c => ({ name: c.name, tableName: c.schema === 'public' ? c.table_name : `${c.schema}.${c.table_name}`, constraintType: c.constraint_type }));
       } catch (e) { constraints = []; }
